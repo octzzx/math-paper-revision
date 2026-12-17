@@ -41,7 +41,11 @@ deep from this file.
 ## 2. Step 0: Scope, Stop-Rule, Authorization & QA Triage
 
 1. **Target & Baseline**: Confirm the main `.tex`/`.pdf`, edit-in-place vs dated copy,
-   and record a clean baseline (`git status` / `diff`).
+   and record a clean baseline (`git status` / `diff`). **Blind-review exception:**
+   Baseline inspection applies only to the coordinating editor. Isolated reviewers must
+   not inspect Git status, diffs, history, prior drafts, revision notes, or earlier
+   review reports; they receive only the authorized manuscript, primary references, and
+   review instructions.
 2. **Stop-Rule & Non-Sycophantic Posture**: Never pander to drafts or external reviews;
    verify claims, citations, and compressions against primary sources. When a statement,
    proof step, or sentence is already accurate, concise, and natural, **stop and preserve
@@ -119,10 +123,11 @@ deep from this file.
   reviews. `6B`: Arbitrate via Human-Author Red-Pen Table (enforce **Stop-Rule**; reject
   over-polishing shorthand, canonical terms, and $h\downarrow 0$ *when* $h$ is not a
   global symbol). `6C`: Recompile and run `check_tex.py --strict` requiring `status=PASS`
-  (`ERROR=0` with fresh `.aux`/`.log`), while reviewing `REVIEW` items in context (apply
-  `--strict-layout` / pure 7-bit ASCII source & filename checks as required by the target
-  journal or arXiv). Inspect changed + final PDF pages for orphan overflows, dropped
-  equation numbers, and split inline arrows/relations; run `latexmk -c` and check metadata.
+  (`ERROR=0` with fresh, non-empty `.aux`/`.log`/`.pdf` and verified log completion),
+  while reviewing `REVIEW` items in context (apply `--strict-layout` and platform
+  encoding/ASCII filename rules according to the target journal or arXiv guidelines).
+  Inspect changed + final PDF pages for orphan overflows, dropped equation numbers, and
+  split inline arrows/relations; run `latexmk -c` and check metadata.
 
 ## 4. Reference Index (Single-Level On-Demand)
 

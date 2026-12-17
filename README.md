@@ -11,7 +11,8 @@ An agent skill and deterministic LaTeX QA toolkit for auditing, restructuring, t
 - **Progressive Disclosure**: Keeps [`SKILL.md`](./SKILL.md) compact (~135 lines) and routes agents to load only the needed reference manual sections on demand.
 - **Proof Readability Standards**: Enforces front-loaded goals/obstructions before long constructions, explicit fixed-vs-free choice order (induction, error budgets, limits), just-in-time hypothesis and citation interfaces, closing technical blocks back to the theorem, and shortening routine algebra without padding short proofs.
 - **Isolated Blind Review & Red-Pen Arbitration**: Includes anti-anchoring blind-review prompts (separating mathematical rigor from prose editing) and a Human-Author Red-Pen arbitration table to prevent AI over-polishing.
-- **3-Tier Deterministic LaTeX QA (`check_tex.py`)**: Separates `ERROR` (hard compile, ref/bib, brace, missing glyph, and recursive `.tex`/`.bib` staleness defects), `REVIEW` (contextual grammar, article, cadence, drift, and `Overfull \hbox` hints), and `INFO` metrics, with `--strict` (`PASS`/`FAIL`/`UNVERIFIED`) and `--strict-layout` exit codes plus optional `complex-operators` domain checks.
+- **3-Tier Deterministic LaTeX QA (`check_tex.py`)**: Separates `ERROR` (hard compile, `-file-line-error`, fatal/`No pages`, ref/bib, brace, missing glyph, stale `.pdf`, and recursive `.tex`/`.bib` staleness defects), `REVIEW` (contextual grammar, article, cadence, drift, and `Overfull \hbox` hints), and `INFO` metrics, with unified `--strict` (`PASS`/`FAIL`/`UNVERIFIED` requiring non-empty `.aux`/`.log`/`.pdf` and log completion) and `--strict-layout` exit codes plus optional `complex-operators` domain checks.
+- **Model-Agnostic Behavioral Eval Harness (`run_behavior_evals.py`)**: Stages blind per-case workspaces (`--prepare`) and deterministically grades semantic preservation, scope locks, blind-review isolation, incremental downstream propagation, and Stop-Rule restraint (`PASS`/`FAIL`/`NEEDS_REVIEW`/`NOT_RUN`, excluding `NOT_RUN` from pass rate).
 
 ## Repository Layout
 
@@ -29,6 +30,7 @@ math-paper-revision/
 │   └── 盲审隔离提示词与红笔仲裁手册.md
 ├── scripts/
 │   ├── check_tex.py
+│   ├── run_behavior_evals.py
 │   └── test_check_tex.py
 └── evals/
     ├── trigger_evals.json
@@ -90,10 +92,16 @@ python3 scripts/check_tex.py path/to/main.tex --json
 python3 scripts/check_tex.py path/to/main.tex --list-cites
 ```
 
-Run the unit tests:
+Run the unit tests and behavioral eval harness:
 
 ```bash
-python3 scripts/test_check_tex.py
+# 30+ LaTeX QA unit tests, optional pdflatex integration, and eval harness tests
+python3 scripts/test_check_tex.py -v
+
+# List the 14 behavioral evaluation cases or stage blind workspaces
+python3 scripts/run_behavior_evals.py --list
+python3 scripts/run_behavior_evals.py --prepare /tmp/math_eval_ws
+python3 scripts/run_behavior_evals.py --grade /tmp/math_eval_ws --json
 ```
 
 ---

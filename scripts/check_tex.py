@@ -69,10 +69,10 @@ INNER_MATH_ENVS = {
 EQREF_ALLOWED_ENVS = SINGLE_EQ_ENVS | MULTI_EQ_ENVS | {"subequations"}
 
 TOKEN_RE = re.compile(
-    r"\\(?P<beginend>begin|end)\{(?P<env>[a-zA-Z*]+)\}"
-    r"|\\label\{(?P<label>[^}]+)\}"
+    r"\\(?P<beginend>begin|end)\s*\{\s*(?P<env>[a-zA-Z*]+)\s*\}"
+    r"|\\label\s*\{(?P<label>[^}]+)\}"
     r"|(?P<nonum>\\(?:nonumber|notag)\b)"
-    r"|(?P<tag>\\tag\*?(?:\{[^}]*\}|\([^)]*\)))"
+    r"|(?P<tag>\\tag\*?\s*(?:\{[^}]*\}|\([^)]*\)))"
     r"|(?P<rowbreak>\\\\(?:\s*\[[^\]]*\])?)"
     r"|(?P<dopen>\\\[)"
     r"|(?P<dclose>\\\])"
@@ -80,12 +80,64 @@ TOKEN_RE = re.compile(
 )
 
 BIB_CMD_RE = re.compile(
-    r"(?P<beginthebib>\\begin\{thebibliography\}(?:\{[^}]*\})?)"
-    r"|(?P<endthebib>\\end\{thebibliography\})"
-    r"|(?P<bibcmd>\\(?:bibliography\s*\{[^}]*\}|printbibliography(?:\[[^\]]*\])?))"
+    r"(?P<beginthebib>\\begin\s*\{thebibliography\}(?:\s*\{[^}]*\})?)"
+    r"|(?P<endthebib>\\end\s*\{thebibliography\})"
+    r"|(?P<bibcmd>\\(?:bibliography\s*\{[^}]*\}|printbibliography(?:\s*\[[^\]]*\])?))"
 )
 
-VERBATIM_BEGIN_RE = re.compile(r"\\begin\{((?:verbatim|lstlisting|minted|comment)\*?)\}")
+VERBATIM_BEGIN_RE = re.compile(r"\\begin\s*\{((?:verbatim|lstlisting|minted|comment)\*?)\}")
+
+FILE_LINE_ERROR_RE = re.compile(
+    r"^(?P<file>(?:[A-Za-z]:[/\\])?[^:\n]+):(?P<line>\d+):\s*(?P<msg>"
+    r"==>\s*Fatal error occurred.*"
+    r"|Undefined control sequence.*"
+    r"|(?:LaTeX|Package\s+[^:\n]+?|Class\s+[^:\n]+?|pdfTeX|XeTeX|LuaTeX)\s+Error:.*"
+    r"|Missing\s+.+?\s+inserted.*"
+    r"|Missing number,\s*treated as zero.*"
+    r"|Illegal unit of measure.*"
+    r"|Dimension too large.*"
+    r"|Extra\s+.+"
+    r"|Too many\s+.+"
+    r"|Emergency stop.*"
+    r"|Runaway argument.*"
+    r"|Misplaced\s+.+"
+    r"|Double\s+(?:sub|super)script.*"
+    r"|Display math should end with.*"
+    r"|Bad math environment delimiter.*"
+    r"|Argument of\s+.+?\s+has an extra.*"
+    r"|Paragraph ended before\s+.+?\s+was complete.*"
+    r"|File ended while scanning.*"
+    r"|Text line contains an invalid character.*"
+    r"|Use of\s+.+?\s+doesn't match its definition.*"
+    r"|Undefined color.*"
+    r"|Cannot determine size of graphic.*"
+    r"|Unable to load picture or PDF file.*"
+    r"|I can't find file.*"
+    r"|File\s+.+?\s+not found.*"
+    r"|Command\s+.+?\s+already defined.*"
+    r"|Environment\s+.+?\s+undefined.*"
+    r"|Something's wrong--perhaps a missing \\item.*"
+    r"|There's no line here to end.*"
+    r"|Math formula deleted:.*"
+    r")$",
+    re.I,
+)
+
+FATAL_LOG_RE = re.compile(
+    r"(?:\bFatal error occurred\b|!\s*Emergency stop\b|\bno output PDF file produced\b|^No\s+pages\s+of\s+output\.)",
+    re.I,
+)
+
+NO_PAGES_RE = re.compile(r"^No\s+pages\s+of\s+output\.", re.I)
+
+GENERIC_FILE_LINE_DIAG_RE = re.compile(
+    r"^(?P<file>(?:[A-Za-z]:[/\\]|\.{0,2}/)?[^\s:()]+\.(?:tex|sty|cls|bbl|bib|def|clo|cfg|ltx|fd|aux|toc|out)):(?P<line>\d+):\s*(?P<msg>\S.*)$"
+)
+
+OUTPUT_WRITTEN_RE = re.compile(
+    r"Output\s+written\s+on\s+.+?\.(?:pdf|xdv|dvi)\s*\(\s*([1-9]\d*)\s+pages?\b",
+    re.I | re.S,
+)
 
 CITE_CMD_PREFIX_RE = re.compile(
     r"\\(?P<cmd>(?:no|text|paren|auto)?cite(?:t|p|author|year|alp)?)\*?(?![A-Za-z])"
@@ -226,6 +278,120 @@ def _find_top_level_end_document(clean: str, brace_depth: int):
     return None, brace_depth
 
 
+def _coalesce_split_commands(rows, cmd_specs, is_verbatim_flags=None):
+    """Coalesce LaTeX commands whose [opt]/{arg} split across adjacent non-blank lines.
+
+    Preserves exact 1-based line numbers by keeping the normalized single-line command
+    on the starting row, clearing fully consumed continuation lines to "", and leaving
+    any trailing text on the closing row.
+    """
+    if not rows or not cmd_specs:
+        return list(rows)
+    work = [list(r) for r in rows]
+    alts = "|".join(re.escape(c) for c in sorted(cmd_specs, key=len, reverse=True))
+    cmd_re = re.compile(r"\\(?P<cmd>" + alts + r")(?![A-Za-z])")
+    n_rows = len(work)
+
+    for i in range(n_rows):
+        if is_verbatim_flags and is_verbatim_flags[i]:
+            continue
+        clean_i = work[i][2]
+        if not clean_i or "\\" not in clean_i:
+            continue
+        fname_i = work[i][0]
+
+        for m in cmd_re.finditer(clean_i):
+            cmd = m.group("cmd")
+            spec = cmd_specs[cmd]
+
+            # 1) Check if this command call already finishes on line i
+            cur_local = m.end()
+            if spec.get("star") and cur_local < len(clean_i) and clean_i[cur_local] == "*":
+                cur_local += 1
+            local_ok = True
+            for _ in range(spec.get("max_opts", 0)):
+                opt_val, next_local = _parse_optional_bracket(clean_i, cur_local)
+                if opt_val is None:
+                    break
+                cur_local = next_local
+            arg_local, _ = _parse_braced_group(clean_i, cur_local)
+            if arg_local is not None:
+                continue
+            if spec.get("paren_fallback"):
+                j_p = cur_local
+                while j_p < len(clean_i) and clean_i[j_p].isspace():
+                    j_p += 1
+                if j_p < len(clean_i) and clean_i[j_p] == "(" and ")" in clean_i[j_p + 1 :]:
+                    continue
+            # Do not cross unrelated complete non-brace tokens on the same line
+            rem_i = clean_i[cur_local:]
+            if rem_i.strip() and not rem_i.lstrip().startswith(("{", "[", "*")):
+                continue
+
+            # 2) Look ahead up to 6 adjacent lines in the same file (stop at blank line or verbatim)
+            segs = [(i, m.start(), len(clean_i) - m.start())]
+            parts = [clean_i[m.start() :]]
+            for j in range(i + 1, min(i + 7, n_rows)):
+                if is_verbatim_flags and is_verbatim_flags[j]:
+                    break
+                if work[j][0] != fname_i:
+                    break
+                if work[j][3].strip() == "":
+                    break
+                seg_clean = work[j][2]
+                segs.append((j, 0, len(seg_clean)))
+                parts.append(seg_clean)
+
+            if len(segs) <= 1:
+                continue
+
+            combined = "\n".join(parts)
+            first_end = len(parts[0])
+            cur = len(m.group(0))
+            star = ""
+            if spec.get("star") and cur < len(combined) and combined[cur] == "*":
+                star = "*"
+                cur += 1
+            opts = []
+            for _ in range(spec.get("max_opts", 0)):
+                opt_val, next_cur = _parse_optional_bracket(combined, cur)
+                if opt_val is None:
+                    break
+                opts.append(re.sub(r"\s+", " ", opt_val).strip())
+                cur = next_cur
+            arg_val, end_pos = _parse_braced_group(combined, cur)
+            if arg_val is None or end_pos <= first_end:
+                continue
+
+            arg_norm = re.sub(r"\s+", " ", arg_val).strip()
+            opt_str = "".join(f"[{o}]" for o in opts)
+            rebuilt = f"\\{cmd}{star}{opt_str}{{{arg_norm}}}"
+
+            # Map end_pos back to (row_index, col_in_row)
+            offset = 0
+            end_row = i
+            end_col = len(clean_i)
+            for idx_seg, (r_idx, r_off, r_len) in enumerate(segs):
+                seg_start = offset
+                seg_end = seg_start + r_len
+                if end_pos <= seg_end:
+                    end_row = r_idx
+                    end_col = r_off + (end_pos - seg_start)
+                    break
+                offset = seg_end + 1  # +1 for '\n'
+
+            if end_row <= i:
+                continue
+
+            work[i][2] = clean_i[: m.start()] + rebuilt
+            for k in range(i + 1, end_row):
+                work[k][2] = ""
+            work[end_row][2] = work[end_row][2][end_col:]
+            break
+
+    return [tuple(r) for r in work]
+
+
 def load_tex_recursive(path: str, active_stack=None, missing_includes=None, cyclic_includes=None, state=None):
     """Expand \\input/\\include inline at exact character position with cycle guard.
 
@@ -256,82 +422,102 @@ def load_tex_recursive(path: str, active_stack=None, missing_includes=None, cycl
     in_verbatim = None
     inc_re = re.compile(r"\\(?:input|include)\s*\{([^}]+)\}")
 
+    file_rows = []
+    verb_flags = []
     with open(abs_path, "r", encoding="utf-8", errors="replace") as f:
         for idx, raw in enumerate(f, 1):
-            if state["ended_doc"]:
-                break
             raw_line = raw.rstrip("\n")
             if in_verbatim is not None:
-                if f"\\end{{{in_verbatim}}}" in raw_line:
+                if re.search(rf"\\end\s*\{{{re.escape(in_verbatim)}\}}", raw_line):
                     in_verbatim = None
-                rows.append((rel_name, idx, "", raw_line))
+                file_rows.append((rel_name, idx, "", raw_line))
+                verb_flags.append(True)
                 continue
 
             clean = strip_comments(mask_verb_inline(raw_line))
             m_vb = VERBATIM_BEGIN_RE.search(clean)
             if m_vb:
                 venv = m_vb.group(1)
-                end_tok = f"\\end{{{venv}}}"
-                if end_tok not in clean[m_vb.end() :]:
+                if not re.search(rf"\\end\s*\{{{re.escape(venv)}\}}", clean[m_vb.end() :]):
                     in_verbatim = venv
-                prefix = clean[: m_vb.start()]
-                ed_idx, state["brace_depth"] = _find_top_level_end_document(prefix, state["brace_depth"])
+                file_rows.append((rel_name, idx, clean[: m_vb.start()], raw_line))
+                verb_flags.append(True)
+                continue
+
+            file_rows.append((rel_name, idx, clean, raw_line))
+            verb_flags.append(False)
+
+    file_rows = _coalesce_split_commands(
+        file_rows,
+        {
+            "input": {"star": False, "max_opts": 0, "paren_fallback": False},
+            "include": {"star": False, "max_opts": 0, "paren_fallback": False},
+        },
+        is_verbatim_flags=verb_flags,
+    )
+
+    for (rel_name, idx, clean, raw_line), is_v in zip(file_rows, verb_flags):
+        if state["ended_doc"]:
+            break
+        if is_v:
+            if clean:
+                ed_idx, state["brace_depth"] = _find_top_level_end_document(clean, state["brace_depth"])
                 if ed_idx is not None:
                     if ed_idx > 0:
-                        rows.append((rel_name, idx, prefix[:ed_idx], raw_line))
+                        rows.append((rel_name, idx, clean[:ed_idx], raw_line))
                     rows.append((rel_name, idx, "\\end{document}", raw_line))
                     state["ended_doc"] = True
                     break
-                rows.append((rel_name, idx, prefix, raw_line))
-                continue
+            rows.append((rel_name, idx, clean, raw_line))
+            continue
 
-            ed_idx, new_depth = _find_top_level_end_document(clean, state["brace_depth"])
-            if ed_idx is not None:
-                effective = clean[:ed_idx]
-                ended_here = True
-            else:
-                effective = clean
-                state["brace_depth"] = new_depth
-                ended_here = False
+        ed_idx, new_depth = _find_top_level_end_document(clean, state["brace_depth"])
+        if ed_idx is not None:
+            effective = clean[:ed_idx]
+            ended_here = True
+        else:
+            effective = clean
+            state["brace_depth"] = new_depth
+            ended_here = False
 
-            matches = list(inc_re.finditer(effective))
-            if not matches:
-                if effective or not ended_here:
-                    rows.append((rel_name, idx, effective, raw_line))
-            else:
-                pos = 0
-                for m_inc in matches:
-                    if state["ended_doc"]:
-                        break
-                    prefix = effective[pos : m_inc.start()]
-                    if prefix:
-                        rows.append((rel_name, idx, prefix, raw_line))
-                    target = m_inc.group(1).strip()
-                    target_tex = target if target.endswith(".tex") else target + ".tex"
-                    cand = os.path.join(base_dir, target_tex)
-                    if not os.path.isfile(cand):
-                        cand_raw = os.path.join(base_dir, target)
-                        if os.path.isfile(cand_raw):
-                            cand = cand_raw
-                        else:
-                            missing_includes.append((rel_name, idx, target))
-                            pos = m_inc.end()
-                            continue
-                    real_cand = os.path.realpath(cand)
-                    if real_cand in active_stack:
-                        cyclic_includes.append((rel_name, idx, target))
+        matches = list(inc_re.finditer(effective))
+        if not matches:
+            if effective or not ended_here:
+                rows.append((rel_name, idx, effective, raw_line))
+        else:
+            pos = 0
+            for m_inc in matches:
+                if state["ended_doc"]:
+                    break
+                prefix = effective[pos : m_inc.start()]
+                if prefix:
+                    rows.append((rel_name, idx, prefix, raw_line))
+                target = m_inc.group(1).strip()
+                target_tex = target if target.endswith(".tex") else target + ".tex"
+                cand = os.path.join(base_dir, target_tex)
+                if not os.path.isfile(cand):
+                    cand_raw = os.path.join(base_dir, target)
+                    if os.path.isfile(cand_raw):
+                        cand = cand_raw
                     else:
-                        sub_rows, _, _ = load_tex_recursive(real_cand, active_stack, missing_includes, cyclic_includes, state)
-                        rows.extend(sub_rows)
-                    pos = m_inc.end()
-                suffix = effective[pos:]
-                if suffix and not state["ended_doc"]:
-                    rows.append((rel_name, idx, suffix, raw_line))
+                        missing_includes.append((rel_name, idx, target))
+                        pos = m_inc.end()
+                        continue
+                real_cand = os.path.realpath(cand)
+                if real_cand in active_stack:
+                    cyclic_includes.append((rel_name, idx, target))
+                else:
+                    sub_rows, _, _ = load_tex_recursive(real_cand, active_stack, missing_includes, cyclic_includes, state)
+                    rows.extend(sub_rows)
+                pos = m_inc.end()
+            suffix = effective[pos:]
+            if suffix and not state["ended_doc"]:
+                rows.append((rel_name, idx, suffix, raw_line))
 
-            if ended_here and not state["ended_doc"]:
-                rows.append((rel_name, idx, "\\end{document}", raw_line))
-                state["ended_doc"] = True
-                break
+        if ended_here and not state["ended_doc"]:
+            rows.append((rel_name, idx, "\\end{document}", raw_line))
+            state["ended_doc"] = True
+            break
     return rows, missing_includes, cyclic_includes
 
 
@@ -341,8 +527,8 @@ def split_sections(rows):
     after_doc = []
     seen_doc = False
     ended_doc = False
-    doc_re = re.compile(r"\\begin\{document\}")
-    end_doc_re = re.compile(r"\\end\{document\}")
+    doc_re = re.compile(r"\\begin\s*\{document\}")
+    end_doc_re = re.compile(r"\\end\s*\{document\}")
 
     for fn, ln, clean, raw in rows:
         if ended_doc:
@@ -417,7 +603,7 @@ def extract_abstract(body_rows):
         return None
     ab = m.group(1).strip()
     has_cite = [c["keys_raw"] for c in _iter_cite_calls(ab)]
-    has_ref = re.findall(r"\\(?:eq|c|C|auto|page)?ref\*?\s*\{([^}]+)\}", ab)
+    has_ref = [k.strip() for k in re.findall(r"\\(?:eq|c|C|auto|page)?ref\*?\s*\{([^}]+)\}", ab)]
     has_thm_word = re.findall(r"\b(?:Theorem|Proposition|Lemma|Corollary)(?:\s|~)+[A-Z0-9]+(?:\.[0-9]+)*\b", ab)
     has_display = bool(re.search(r"(\\\[|\$\$|\\begin\{(?:equation|align|gather|multline|alignat))", ab))
 
@@ -646,8 +832,9 @@ def audit_bibliography_and_citations(main_tex: str, preamble_rows, body_rows, bi
         cur_chunks = []
 
     for fname, lno, clean, _ in bib_rows:
-        if "\\end{thebibliography}" in clean:
-            before_end = clean.split("\\end{thebibliography}", 1)[0]
+        m_endbib = re.search(r"\\end\s*\{thebibliography\}", clean)
+        if m_endbib:
+            before_end = clean[: m_endbib.start()]
             if cur_key is not None and before_end.strip():
                 cur_chunks.append(before_end)
             _flush_inline_bibitem()
@@ -934,8 +1121,10 @@ def audit_aux_and_log(
     aux_verify_notices,
     suppressed_row_labels,
     source_paths=None,
+    pdf_override: str = "",
+    compiler_exit_code=None,
 ):
-    """Inspect companion .aux and .log files if present to confirm label bindings & compiler diagnostics."""
+    """Inspect companion .aux, .log, and .pdf files when present to verify build state & diagnostics."""
     real_main = os.path.realpath(main_tex)
     stem = os.path.splitext(real_main)[0]
     candidate_sources = [os.path.realpath(p) for p in (source_paths or [real_main]) if os.path.isfile(p)]
@@ -951,11 +1140,14 @@ def audit_aux_and_log(
 
     aux_path = os.path.realpath(aux_override) if aux_override else stem + ".aux"
     log_path = os.path.realpath(log_override) if log_override else stem + ".log"
+    pdf_path = os.path.realpath(pdf_override) if pdf_override else stem + ".pdf"
 
     aux_info = {"present": False, "path": aux_path}
     if os.path.isfile(aux_path):
+        aux_size = os.path.getsize(aux_path)
         aux_seen = set()
         aux_lines = _read_aux_recursive(aux_path, seen=aux_seen)
+        aux_non_empty = bool(aux_size > 0 and any(ln.strip() for ln in aux_lines))
         aux_mtimes = [os.path.getmtime(p) for p in aux_seen if os.path.isfile(p)]
         aux_min_mtime = min(aux_mtimes) if aux_mtimes else os.path.getmtime(aux_path)
         aux_labels = {}
@@ -995,6 +1187,8 @@ def audit_aux_and_log(
         aux_info = {
             "present": True,
             "path": aux_path,
+            "size": aux_size,
+            "non_empty": aux_non_empty,
             "stale": aux_min_mtime < max_src_mtime,
             "newest_source": newest_src_name,
             "labels_count": len(aux_labels),
@@ -1005,15 +1199,29 @@ def audit_aux_and_log(
 
     log_info = {"present": False, "path": log_path}
     if os.path.isfile(log_path):
+        log_size = os.path.getsize(log_path)
         with open(log_path, "r", encoding="utf-8", errors="replace") as f:
             log_lines = [ln.rstrip("\n") for ln in f]
+        log_non_empty = bool(log_size > 0 and any(ln.strip() for ln in log_lines))
         tex_errors = []
+        seen_err_msgs = set()
+        unclassified_diagnostics = []
         ref_bib_warnings = []
         overfull_hbox = []
         missing_chars = []
+        no_pages = False
+
+        def _add_tex_err(msg_text: str, loc_ref: str):
+            norm = re.sub(r"\s+", " ", msg_text.strip())
+            if norm not in seen_err_msgs:
+                seen_err_msgs.add(norm)
+                tex_errors.append((msg_text, loc_ref))
 
         overfull_re = re.compile(r"^Overfull \\hbox \(([0-9.]+)pt too wide\).*?(?:lines? (\d+(?:--\d+)?))?$")
         for idx, line in enumerate(log_lines):
+            stripped_ln = line.strip()
+            if NO_PAGES_RE.match(stripped_ln):
+                no_pages = True
             if line.startswith("! "):
                 line_ref = ""
                 for j in range(idx + 1, min(idx + 6, len(log_lines))):
@@ -1021,8 +1229,25 @@ def audit_aux_and_log(
                     if m_ln:
                         line_ref = f"l.{m_ln.group(1)}"
                         break
-                tex_errors.append((line, line_ref))
-            elif line.startswith("LaTeX Warning: ") and re.search(
+                _add_tex_err(line, line_ref)
+                continue
+            m_fle = FILE_LINE_ERROR_RE.match(line)
+            if m_fle:
+                loc_ref = f"{os.path.basename(m_fle.group('file'))}:{m_fle.group('line')}"
+                _add_tex_err(line, loc_ref)
+                continue
+            if FATAL_LOG_RE.search(stripped_ln):
+                _add_tex_err(stripped_ln, "")
+                continue
+            m_gfl = GENERIC_FILE_LINE_DIAG_RE.match(line)
+            if m_gfl:
+                loc_ref = f"{os.path.basename(m_gfl.group('file'))}:{m_gfl.group('line')}"
+                if compiler_exit_code not in (None, 0):
+                    _add_tex_err(line, loc_ref)
+                else:
+                    unclassified_diagnostics.append((loc_ref, m_gfl.group("msg")[:140]))
+                continue
+            if line.startswith("LaTeX Warning: ") and re.search(
                 r"(?:Reference|Citation|Label|There were undefined|There were multiply-defined)", line
             ):
                 ref_bib_warnings.append(line)
@@ -1037,20 +1262,49 @@ def audit_aux_and_log(
                 elif line.startswith("Missing character:"):
                     missing_chars.append(line)
 
+        tail_text = "\n".join(log_lines[-120:])
+        m_out = OUTPUT_WRITTEN_RE.search(tail_text)
+        output_pages = int(m_out.group(1)) if m_out else 0
+        completion_verified = bool(log_non_empty and m_out is not None and not no_pages)
+
         overfull_hbox.sort(key=lambda x: x["pt"], reverse=True)
         log_info = {
             "present": True,
             "path": log_path,
+            "size": log_size,
+            "non_empty": log_non_empty,
             "stale": os.path.getmtime(log_path) < max_src_mtime,
             "newest_source": newest_src_name,
+            "completion_verified": completion_verified,
+            "output_pages": output_pages,
+            "no_pages": no_pages,
             "tex_errors": tex_errors[:15],
+            "unclassified_diagnostics": unclassified_diagnostics[:15],
             "ref_bib_warnings": ref_bib_warnings[:20],
             "overfull_hbox_count": len(overfull_hbox),
             "overfull_hbox_top": overfull_hbox[:12],
             "missing_characters": missing_chars[:12],
         }
 
-    return {"aux": aux_info, "log": log_info}
+    pdf_info = {"present": False, "path": pdf_path, "explicit": bool(pdf_override)}
+    if os.path.isfile(pdf_path):
+        pdf_size = os.path.getsize(pdf_path)
+        pdf_info = {
+            "present": True,
+            "path": pdf_path,
+            "explicit": bool(pdf_override),
+            "size": pdf_size,
+            "non_empty": pdf_size > 0,
+            "stale": os.path.getmtime(pdf_path) < max_src_mtime,
+            "newest_source": newest_src_name,
+        }
+
+    return {
+        "aux": aux_info,
+        "log": log_info,
+        "pdf": pdf_info,
+        "compiler_exit_code": compiler_exit_code,
+    }
 
 
 def audit_submission_hygiene(main_tex: str, preamble_rows, body_rows, bib_rows):
@@ -1515,8 +1769,9 @@ def audit_submission_hygiene(main_tex: str, preamble_rows, body_rows, bib_rows):
         cur_chunks = []
 
     for fn, ln, clean, _ in bib_rows:
-        if "\\end{thebibliography}" in clean:
-            before_end = clean.split("\\end{thebibliography}", 1)[0]
+        m_endbib = re.search(r"\\end\s*\{thebibliography\}", clean)
+        if m_endbib:
+            before_end = clean[: m_endbib.start()]
             if cur_key is not None and before_end.strip():
                 cur_chunks.append(before_end)
             _check_inline_entry()
@@ -1644,11 +1899,32 @@ def _finalize_block(block, numbered_eqs, labels, suppressed_row_labels, aux_veri
         numbered_eqs.append((loc[0], loc[1], env, lbls))
 
 
-def analyze_tex(main_tex: str, aux_override: str = "", log_override: str = "", profile: str = "general"):
+def analyze_tex(
+    main_tex: str,
+    aux_override: str = "",
+    log_override: str = "",
+    profile: str = "general",
+    pdf_override: str = "",
+    strict: bool = False,
+    strict_layout: bool = False,
+    compiler_exit_code=None,
+):
     load_state = {"brace_depth": 0, "ended_doc": False, "visited_files": []}
     rows, missing_includes, cyclic_includes = load_tex_recursive(main_tex, state=load_state)
     if not rows:
         raise FileNotFoundError(f"Could not read TeX file: {main_tex}")
+    rows = _coalesce_split_commands(
+        rows,
+        {
+            "label": {"star": False, "max_opts": 0, "paren_fallback": False},
+            "begin": {"star": False, "max_opts": 0, "paren_fallback": False},
+            "end": {"star": False, "max_opts": 0, "paren_fallback": False},
+            "bibitem": {"star": False, "max_opts": 1, "paren_fallback": False},
+            "bibliography": {"star": False, "max_opts": 0, "paren_fallback": False},
+            "addbibresource": {"star": False, "max_opts": 1, "paren_fallback": False},
+            "tag": {"star": True, "max_opts": 0, "paren_fallback": True},
+        },
+    )
     preamble, body, bib = split_sections(rows)
     body_text = "\n".join(r[2] for r in body)
 
@@ -1899,7 +2175,7 @@ def analyze_tex(main_tex: str, aux_override: str = "", log_override: str = "", p
 
     for fname, lno, clean, raw_line in body:
         # Track formal statement environments and remarks across expanded body rows
-        for m_env in re.finditer(r"\\(begin|end)\{([^}]+)\}(?:\s*\[([^\]]+)\])?", clean):
+        for m_env in re.finditer(r"\\(begin|end)\s*\{([^}]+)\}(?:\s*\[([^\]]+)\])?", clean):
             kind_e, env_e, opt_e = m_env.group(1), m_env.group(2).strip(), m_env.group(3)
             if kind_e == "begin":
                 if stmt_env_re.match(env_e):
@@ -1922,8 +2198,8 @@ def analyze_tex(main_tex: str, aux_override: str = "", log_override: str = "", p
                     active_remark = None
 
         if active_remark is not None and not active_remark[2]:
-            stripped_rem = re.sub(r"\\label\{[^}]+\}", "", clean).strip()
-            if stripped_rem and not stripped_rem.startswith("\\begin{remark"):
+            stripped_rem = re.sub(r"\\label\s*\{[^}]+\}", "", clean).strip()
+            if stripped_rem and not re.match(r"\\begin\s*\{remark", stripped_rem):
                 active_remark[2] = stripped_rem[:75]
 
         if active_stmt is not None:
@@ -1953,11 +2229,11 @@ def analyze_tex(main_tex: str, aux_override: str = "", log_override: str = "", p
     }
     quotient_style_drift = has_pmod and bool(coset_bracket_hits)
 
-    n_sections = len(re.findall(r"\\section\*?\{", body_text))
-    n_theorems = len(re.findall(r"\\begin\{(?:theorem[A-Z0-9]*|thm)\*?\}", body_text, re.I))
-    n_lemmas = len(re.findall(r"\\begin\{(?:lemma[A-Z0-9]*|lem)\*?\}", body_text, re.I))
-    n_props = len(re.findall(r"\\begin\{(?:proposition[A-Z0-9]*|prop)\*?\}", body_text, re.I))
-    n_cors = len(re.findall(r"\\begin\{(?:corollary[A-Z0-9]*|cor)\*?\}", body_text, re.I))
+    n_sections = len(re.findall(r"\\section\*?\s*\{", body_text))
+    n_theorems = len(re.findall(r"\\begin\s*\{(?:theorem[A-Z0-9]*|thm)\*?\}", body_text, re.I))
+    n_lemmas = len(re.findall(r"\\begin\s*\{(?:lemma[A-Z0-9]*|lem)\*?\}", body_text, re.I))
+    n_props = len(re.findall(r"\\begin\s*\{(?:proposition[A-Z0-9]*|prop)\*?\}", body_text, re.I))
+    n_cors = len(re.findall(r"\\begin\s*\{(?:corollary[A-Z0-9]*|cor)\*?\}", body_text, re.I))
 
     all_source_paths = load_state["visited_files"] + external_bib_paths
     aux_log_audit = audit_aux_and_log(
@@ -1967,6 +2243,8 @@ def analyze_tex(main_tex: str, aux_override: str = "", log_override: str = "", p
         aux_verify_notices,
         suppressed_row_labels,
         source_paths=all_source_paths,
+        pdf_override=pdf_override,
+        compiler_exit_code=compiler_exit_code,
     )
     hygiene_audit = audit_submission_hygiene(main_tex, preamble, body, bib)
 
@@ -2024,11 +2302,11 @@ def analyze_tex(main_tex: str, aux_override: str = "", log_override: str = "", p
         "aux_and_log": aux_log_audit,
         "submission_hygiene": hygiene_audit,
     }
-    res["summary"] = build_triage_summary(res)
+    res["summary"] = build_triage_summary(res, strict=strict, strict_layout=strict_layout)
     return res
 
 
-def build_triage_summary(res):
+def build_triage_summary(res, strict: bool = False, strict_layout: bool = False):
     """Classify findings into ERROR, REVIEW, and INFO with PASS/FAIL/UNVERIFIED status."""
     c = res["counts"]
     ab = res["abstract"]
@@ -2038,8 +2316,11 @@ def build_triage_summary(res):
     rr = res["linear_reading_and_rigor"]
     aux = res["aux_and_log"]["aux"]
     log = res["aux_and_log"]["log"]
+    pdf = res["aux_and_log"].get("pdf", {})
+    compiler_rc = res["aux_and_log"].get("compiler_exit_code")
     sh = res["submission_hygiene"]
 
+    strict_effective = bool(strict or strict_layout)
     errors = []
     reviews = []
 
@@ -2058,6 +2339,8 @@ def build_triage_summary(res):
     _add(errors, "undefined_cites", len(bib["undefined_cites"]), "Undefined \\cite keys")
     brace_err_count = (1 if sh["brace_final_depth"] != 0 else 0) + len(sh["brace_negative_lines"])
     _add(errors, "unbalanced_braces", brace_err_count, "Unbalanced curly braces")
+    if compiler_rc not in (None, 0):
+        _add(errors, "compiler_exit_nonzero", 1, f"Compiler exited with non-zero code {compiler_rc}")
     if aux.get("present"):
         _add(errors, "stale_aux", 1 if aux.get("stale") else 0, f"Companion .aux is older than {aux.get('newest_source', 'source')}")
         _add(errors, "unresolved_deferred_labels", len(aux.get("unresolved_deferred_labels", [])), "Deferred equation labels missing/empty in .aux")
@@ -2066,10 +2349,21 @@ def build_triage_summary(res):
         _add(errors, "tex_errors", len(log.get("tex_errors", [])), "TeX compilation errors in .log")
         _add(errors, "ref_bib_warnings", len(log.get("ref_bib_warnings", [])), "Reference/citation warnings in .log")
         _add(errors, "missing_characters", len(log.get("missing_characters", [])), "Missing glyph warnings in .log")
+        _add(reviews, "unclassified_log_diagnostics", len(log.get("unclassified_diagnostics", [])), "Unclassified file:line diagnostics in .log")
 
-    # REVIEW: heuristic/contextual items requiring human judgment
+    active_build = bool(aux.get("present") or log.get("present") or strict_effective or pdf.get("explicit"))
+    if pdf.get("present") and active_build:
+        _add(errors, "stale_pdf", 1 if pdf.get("stale") else 0, f"Companion .pdf is older than {pdf.get('newest_source', 'source')}")
+        _add(errors, "empty_pdf", 0 if pdf.get("non_empty") else 1, "Companion .pdf is empty (0 bytes)")
+    elif pdf.get("present") and pdf.get("stale"):
+        _add(reviews, "stale_pdf", 1, f"Existing .pdf is older than {pdf.get('newest_source', 'source')} (recompile before submission)")
+
+    # REVIEW: heuristic/contextual items requiring human judgment (or ERROR under --strict-layout)
     if log.get("present"):
-        _add(reviews, "overfull_hbox", log.get("overfull_hbox_count", 0), "Overfull \\hbox layout warnings in .log")
+        if strict_layout:
+            _add(errors, "overfull_hbox", log.get("overfull_hbox_count", 0), "Overfull \\hbox under --strict-layout mode")
+        else:
+            _add(reviews, "overfull_hbox", log.get("overfull_hbox_count", 0), "Overfull \\hbox layout warnings in .log")
     _add(reviews, "ref_mismatches", len(lr["ref_mismatches"]), "Potential \\eqref / Theorem-prefix mismatches")
     _add(reviews, "unreferenced_eq_labels", len(lr["unreferenced_eq_labels"]), "Unreferenced equation labels")
     if not aux.get("present"):
@@ -2108,18 +2402,45 @@ def build_triage_summary(res):
     _add(reviews, "non_ascii_filename", 1 if sh["filename_non_ascii"] else 0, "Non-ASCII characters in main .tex filename (check target journal/arXiv policy)")
     _add(reviews, "non_ascii_source", len(sh["non_ascii_hits"]), "Non-ASCII characters in source (check target journal/arXiv vs XeLaTeX policy)")
 
-    build_verified = bool(
-        aux.get("present")
-        and log.get("present")
-        and not aux.get("stale")
-        and not log.get("stale")
-    )
+    unverified_reasons = []
+    if not aux.get("present"):
+        unverified_reasons.append("missing_aux")
+    elif not aux.get("non_empty"):
+        unverified_reasons.append("empty_aux")
+    if aux.get("present") and aux.get("stale"):
+        unverified_reasons.append("stale_aux")
+
+    if not log.get("present"):
+        unverified_reasons.append("missing_log")
+    else:
+        if not log.get("non_empty"):
+            unverified_reasons.append("empty_log")
+        elif not log.get("completion_verified"):
+            unverified_reasons.append("incomplete_log")
+        if log.get("stale"):
+            unverified_reasons.append("stale_log")
+        if log.get("no_pages"):
+            unverified_reasons.append("no_pages_of_output")
+        if log.get("tex_errors"):
+            unverified_reasons.append("tex_errors")
+
+    if not pdf.get("present"):
+        unverified_reasons.append("missing_pdf")
+    else:
+        if not pdf.get("non_empty"):
+            unverified_reasons.append("empty_pdf")
+        if pdf.get("stale"):
+            unverified_reasons.append("stale_pdf")
+    if compiler_rc not in (None, 0):
+        unverified_reasons.append("compiler_exit_nonzero")
+
+    build_verified = len(unverified_reasons) == 0
     if errors:
         status = "FAIL"
-    elif build_verified:
-        status = "PASS"
-    else:
+    elif not build_verified:
         status = "UNVERIFIED"
+    else:
+        status = "PASS"
 
     total_cites = len(bib["cite_calls"])
     info = {
@@ -2138,7 +2459,9 @@ def build_triage_summary(res):
 
     return {
         "status": status,
+        "strict_layout": bool(strict_layout),
         "build_verified": build_verified,
+        "unverified_reasons": unverified_reasons,
         "error_count": sum(item["count"] for item in errors),
         "review_count": sum(item["count"] for item in reviews),
         "errors": errors,
@@ -2151,9 +2474,11 @@ def print_human_report(res):
     c = res["counts"]
     sm = res["summary"]
     print(f"=== Heuristic LaTeX QA Report: {res['file']} [profile={res.get('profile', 'general')}] ===")
-    print("(Static heuristic linter; inspects .aux/.log automatically when present.)")
+    print("(Static heuristic linter; inspects .aux/.log/.pdf automatically when present.)")
     print("\n[0. Triage Summary]")
     print(f"  - Status: {sm['status']} (build_verified={sm['build_verified']}, ERROR_items={sm['error_count']}, REVIEW_items={sm['review_count']})")
+    if sm.get("unverified_reasons"):
+        print(f"  - Build unverified reasons: {', '.join(sm['unverified_reasons'])}")
     if sm["errors"]:
         print("  - ERROR (must fix):")
         for e in sm["errors"]:
@@ -2279,16 +2604,22 @@ def print_human_report(res):
         print(f"      {h[0]}:L{h[1]} [{h[2]}]: {h[3]}")
 
     al = res["aux_and_log"]
-    print("\n[6. Companion .aux & .log Inspection]")
+    print("\n[6. Companion .aux, .log & .pdf Inspection]")
     aux_i = al["aux"]
     log_i = al["log"]
-    if not aux_i["present"] and not log_i["present"]:
-        print("  - .aux=not found, .log=not found (static source check only)")
+    pdf_i = al.get("pdf", {"present": False})
+    if not aux_i["present"] and not log_i["present"] and not pdf_i.get("present"):
+        print("  - .aux=not found, .log=not found, .pdf=not found (static source check only)")
     else:
         if not aux_i["present"]:
             print("  - .aux: not found")
         else:
-            stale_tag = f" [STALE vs {aux_i.get('newest_source', '.tex')}!]" if aux_i["stale"] else ""
+            flags = []
+            if not aux_i.get("non_empty", True):
+                flags.append("EMPTY!")
+            if aux_i["stale"]:
+                flags.append(f"STALE vs {aux_i.get('newest_source', '.tex')}!")
+            stale_tag = f" [{' '.join(flags)}]" if flags else ""
             print(f"  - .aux ({os.path.basename(aux_i['path'])}{stale_tag}): labels={aux_i['labels_count']}, bibcites={aux_i['bibcites_count']}")
             for item in aux_i["resolved_deferred_labels"]:
                 print(f"      RESOLVED IN AUX {item[0]}:L{item[1]} '{item[3]}' -> ({item[4]}) p.{item[5] or '?'}")
@@ -2297,22 +2628,47 @@ def print_human_report(res):
         if not log_i["present"]:
             print("  - .log: not found")
         else:
-            stale_tag = f" [STALE vs {log_i.get('newest_source', '.tex')}!]" if log_i["stale"] else ""
-            print(f"  - .log ({os.path.basename(log_i['path'])}{stale_tag}): errors={len(log_i['tex_errors'])}, ref/bib_warnings={len(log_i['ref_bib_warnings'])}, overfull_hbox={log_i['overfull_hbox_count']}, missing_chars={len(log_i['missing_characters'])}")
+            flags = []
+            if not log_i.get("non_empty", True):
+                flags.append("EMPTY!")
+            if log_i["stale"]:
+                flags.append(f"STALE vs {log_i.get('newest_source', '.tex')}!")
+            if log_i.get("no_pages"):
+                flags.append("NO PAGES!")
+            elif log_i.get("non_empty", True) and not log_i.get("completion_verified"):
+                flags.append("INCOMPLETE LOG!")
+            stale_tag = f" [{' '.join(flags)}]" if flags else ""
+            print(
+                f"  - .log ({os.path.basename(log_i['path'])}{stale_tag}): errors={len(log_i['tex_errors'])}, "
+                f"ref/bib_warnings={len(log_i['ref_bib_warnings'])}, overfull_hbox={log_i['overfull_hbox_count']}, "
+                f"missing_chars={len(log_i['missing_characters'])}, completion_verified={log_i.get('completion_verified')}"
+            )
             for err, lnref in log_i["tex_errors"][:5]:
                 print(f"      ERROR ({lnref or '?'}): {err}")
+            for loc_r, diag_msg in log_i.get("unclassified_diagnostics", [])[:5]:
+                print(f"      DIAG ({loc_r}): {diag_msg}")
             for w in log_i["ref_bib_warnings"][:8]:
                 print(f"      WARN: {w}")
             for ov in log_i["overfull_hbox_top"][:5]:
                 print(f"      OVERFULL {ov['pt']}pt (lines {ov['lines']})")
             for mc_line in log_i["missing_characters"][:5]:
                 print(f"      {mc_line}")
+        if not pdf_i.get("present"):
+            print("  - .pdf: not found")
+        else:
+            flags = []
+            if not pdf_i.get("non_empty", True):
+                flags.append("EMPTY!")
+            if pdf_i.get("stale"):
+                flags.append(f"STALE vs {pdf_i.get('newest_source', '.tex')}!")
+            pdf_tag = f" [{' '.join(flags)}]" if flags else ""
+            print(f"  - .pdf ({os.path.basename(pdf_i['path'])}{pdf_tag}): size={pdf_i.get('size', 0)} bytes")
 
     sh = res["submission_hygiene"]
     nb = sh["non_ascii_breakdown"]
     bas = sh["bib_article_style"]
     print("\n[7. Submission Readiness & Text Hygiene]")
-    fn_status = f"False ({sh['filename']} -> rename to pure ASCII before arXiv/journal upload!)" if sh["filename_non_ascii"] else "True"
+    fn_status = f"False ({sh['filename']} -> Non-ASCII filename detected; check the target submission platform's requirements)" if sh["filename_non_ascii"] else "True"
     print(f"  - Filename ASCII-safe: {fn_status}")
     print(
         f"  - Non-ASCII chars in source: {len(sh['non_ascii_hits'])} "
@@ -2389,6 +2745,13 @@ def main():
     ap.add_argument("tex_file", help="Path to main .tex file")
     ap.add_argument("--aux", default="", help="Optional path to companion .aux file")
     ap.add_argument("--log", default="", help="Optional path to companion .log file")
+    ap.add_argument("--pdf", default="", help="Optional path to companion .pdf file")
+    ap.add_argument(
+        "--compiler-exit-code",
+        type=int,
+        default=None,
+        help="Optional TeX compiler exit code to include in build verification",
+    )
     ap.add_argument(
         "--profile",
         choices=["general", "complex-operators"],
@@ -2400,15 +2763,24 @@ def main():
     ap.add_argument(
         "--strict",
         action="store_true",
-        help="Require fresh .aux/.log build verification (exit 2 if UNVERIFIED, exit 1 if ERROR > 0)",
+        help="Require fresh, non-empty .aux/.log/.pdf build verification (exit 2 if UNVERIFIED, exit 1 if FAIL)",
     )
     ap.add_argument(
         "--strict-layout",
         action="store_true",
-        help="Implies --strict and also exits 1 if Overfull \\hbox > 0",
+        help="Implies --strict and promotes Overfull \\hbox to ERROR/FAIL (exit 1)",
     )
     args = ap.parse_args()
-    res = analyze_tex(args.tex_file, aux_override=args.aux, log_override=args.log, profile=args.profile)
+    res = analyze_tex(
+        args.tex_file,
+        aux_override=args.aux,
+        log_override=args.log,
+        profile=args.profile,
+        pdf_override=args.pdf,
+        strict=args.strict,
+        strict_layout=args.strict_layout,
+        compiler_exit_code=args.compiler_exit_code,
+    )
     if args.list_cites:
         print_cite_inventory(res)
         sys.exit(0)
@@ -2418,12 +2790,10 @@ def main():
         print_human_report(res)
 
     sm = res["summary"]
-    if sm["errors"]:
+    if sm["status"] == "FAIL":
         sys.exit(1)
-    if (args.strict or args.strict_layout) and not sm["build_verified"]:
+    if (args.strict or args.strict_layout) and sm["status"] == "UNVERIFIED":
         sys.exit(2)
-    if args.strict_layout and res["aux_and_log"]["log"].get("overfull_hbox_count", 0) > 0:
-        sys.exit(1)
     sys.exit(0)
 
 
