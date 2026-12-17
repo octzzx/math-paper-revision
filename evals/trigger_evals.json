@@ -1,0 +1,98 @@
+{
+  "skill": "math-paper-revision",
+  "version": "2.0",
+  "should_trigger": [
+    {
+      "id": "t01-full-complex",
+      "domain": "complex-operators",
+      "prompt": "帮我全面审校并修改这篇关于解析函数空间积分算子谱性质的 .tex 初稿，准备投杂志。"
+    },
+    {
+      "id": "t02-pde-structure",
+      "domain": "pde",
+      "prompt": "Audit the structure, lemma dependencies, and theorem-statement conciseness of this 28-page Navier-Stokes regularity manuscript before submission."
+    },
+    {
+      "id": "t03-algebra-polish",
+      "domain": "algebra",
+      "prompt": "请帮我润色这篇代数表示论英文论文的引言和证明语言，去掉 AI 腔并修掉隐藏语病。"
+    },
+    {
+      "id": "t04-prob-quick-qa",
+      "domain": "probability",
+      "prompt": "Run a quick pre-submission LaTeX check on my probability paper main.tex for undefined refs, bibliography drift, Overfull hbox, and orphan last pages."
+    },
+    {
+      "id": "t05-notation-recall",
+      "domain": "functional-analysis",
+      "prompt": "检查我这篇算子理论论文里有没有跨章节记号断层或局部字母与全局符号冲突的问题。"
+    },
+    {
+      "id": "t06-cite-audit",
+      "domain": "general-math",
+      "prompt": "Export all \\cite locators in draft.tex and cross-check every cited theorem number and hypothesis against my local reference PDFs."
+    },
+    {
+      "id": "t07-blind-review-arb",
+      "domain": "general-math",
+      "prompt": "我用别的模型对论文跑了两份盲审报告，帮我按人类数学家红笔原则仲裁哪些该改、哪些会过度磨皮。"
+    },
+    {
+      "id": "t08-proof-simplification",
+      "domain": "harmonic-analysis",
+      "prompt": "Can we simplify the proof of Theorem 3.2 in my harmonic analysis draft without losing generality, and verify all downstream corollaries?"
+    },
+    {
+      "id": "t09-abstract-align",
+      "domain": "geometry",
+      "prompt": "Tighten the abstract and introduction of this Riemannian geometry preprint and verify exact alignment with the theorem hypotheses and endpoints in Sections 3-5."
+    },
+    {
+      "id": "t10-arxiv-pack",
+      "domain": "general-math",
+      "prompt": "这个手稿明天要传 arXiv，帮我检查 ASCII 编码安全性、邮箱元数据以及编译日志有没有残留警告。"
+    }
+  ],
+  "should_not_trigger": [
+    {
+      "id": "n01-invent-proof",
+      "prompt": "Help me discover and prove a brand-new open conjecture about invariant subspaces from scratch."
+    },
+    {
+      "id": "n02-homework",
+      "prompt": "Solve these 5 undergraduate real-analysis homework exercises on Riemann integration step by step."
+    },
+    {
+      "id": "n03-blog-post",
+      "prompt": "Rewrite my personal tech blog post about Kubernetes deployment practices so it sounds more natural."
+    },
+    {
+      "id": "n04-python-docs",
+      "prompt": "Review and polish the docstrings and README.md for my Python machine learning library."
+    },
+    {
+      "id": "n05-pdf-summary",
+      "prompt": "Summarize the main theorem of this downloaded arXiv PDF so I can understand what the authors proved."
+    },
+    {
+      "id": "n06-install-tex",
+      "prompt": "Help me install TinyTeX and configure latexmk on macOS."
+    },
+    {
+      "id": "n07-general-plot",
+      "prompt": "Write a matplotlib script to plot the eigenvalues of a 50x50 Toeplitz matrix."
+    },
+    {
+      "id": "n08-cover-email-only",
+      "prompt": "Translate this short personal email to a conference organizer about flight reimbursement into polite English."
+    },
+    {
+      "id": "n09-code-review",
+      "prompt": "Audit my Rust HTTP server for race conditions and refactor the async handler."
+    },
+    {
+      "id": "n10-lit-search",
+      "prompt": "Search Google Drive for papers in my reference library about weighted Bergman spaces."
+    }
+  ]
+}

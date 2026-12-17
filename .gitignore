@@ -1,0 +1,11 @@
+# macOS / editor files
+.DS_Store
+._*
+*.swp
+*.swo
+*~
+
+# Python cache / test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
