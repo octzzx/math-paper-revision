@@ -203,6 +203,137 @@ class TestCheckTex(unittest.TestCase):
         self.assertEqual(data["profile"], "complex-operators")
         self.assertIn("grammar_splices", data["submission_hygiene"])
         self.assertIn("cadence_hotspots", data["submission_hygiene"])
+        self.assertEqual(data["summary"]["status"], "UNVERIFIED")
+        self.assertEqual(data["summary"]["error_count"], 0)
+
+    def test_12_no_false_positive_makes_that_noun_and_compound_then(self):
+        body = (
+            "We first prove injectivity, then establish surjectivity.\n"
+            "We prove boundedness, then verify compactness.\n"
+            "This makes that assumption redundant.\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write_tex(td, body)
+            res = check_tex.analyze_tex(p)
+        self.assertEqual(res["submission_hygiene"]["grammar_splices"], [])
+
+    def test_13_multiline_and_nested_bracket_cite(self):
+        bib = (
+            "\\bibitem{Ref1} A. Author, \\emph{One}, J. Math. 1 (2020), 1--5.\n"
+            "\\bibitem{Ref2} B. Author, \\emph{Two}, J. Math. 2 (2021), 6--9.\n"
+        )
+        body = (
+            "See \\cite[Thm.~2]\n"
+            "{Ref1} and \\cite[p.~5, [1,\\infty)]{Ref2}.\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write_tex(td, body, bib=bib)
+            res = check_tex.analyze_tex(p)
+        self.assertEqual(res["bibliography"]["uncited_bib_keys"], [])
+        self.assertEqual(len(res["bibliography"]["cite_calls"]), 2)
+        self.assertEqual(res["bibliography"]["cite_calls"][1]["locator"], "p.~5, [1,\\infty)")
+
+    def test_14_child_input_mtime_marks_aux_log_stale(self):
+        import time
+
+        with tempfile.TemporaryDirectory() as td:
+            child = os.path.join(td, "sub.tex")
+            with open(child, "w", encoding="utf-8") as f:
+                f.write("Child section text.\n")
+            p = self._write_tex(td, "\\input{sub}\nSee \\cite{Ref1}.\n")
+            stem = os.path.splitext(p)[0]
+            time.sleep(0.05)
+            with open(stem + ".aux", "w", encoding="utf-8") as f:
+                f.write("\\relax\n\\bibcite{Ref1}{1}\n")
+            with open(stem + ".log", "w", encoding="utf-8") as f:
+                f.write("Output written on sample.pdf (1 page).\n")
+            time.sleep(0.05)
+            with open(child, "w", encoding="utf-8") as f:
+                f.write("Updated child section text.\n")
+
+            res = check_tex.analyze_tex(p)
+            self.assertTrue(res["aux_and_log"]["aux"]["stale"])
+            self.assertTrue(res["aux_and_log"]["log"]["stale"])
+            self.assertEqual(res["aux_and_log"]["aux"]["newest_source"], "sub.tex")
+            self.assertEqual(res["summary"]["status"], "FAIL")
+
+            proc = subprocess.run([sys.executable, CHECK_TEX_PATH, p], capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 1)
+
+    def test_15_nonzero_exit_code_on_undefined_ref(self):
+        body = "See \\ref{missing_label} and \\cite{Ref1}.\n"
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write_tex(td, body)
+            proc_txt = subprocess.run([sys.executable, CHECK_TEX_PATH, p], capture_output=True, text=True)
+            proc_json = subprocess.run([sys.executable, CHECK_TEX_PATH, "--json", p], capture_output=True, text=True)
+        self.assertEqual(proc_txt.returncode, 1)
+        self.assertEqual(proc_json.returncode, 1)
+        data = json.loads(proc_json.stdout)
+        self.assertEqual(data["summary"]["status"], "FAIL")
+        self.assertIn("undefined_refs", [e["code"] for e in data["summary"]["errors"]])
+
+    def test_16_strict_mode_distinguishes_unverified_vs_pass(self):
+        import time
+
+        body = "See \\cite{Ref1}.\n"
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write_tex(td, body)
+            proc_def = subprocess.run([sys.executable, CHECK_TEX_PATH, p], capture_output=True, text=True)
+            proc_strict_unver = subprocess.run(
+                [sys.executable, CHECK_TEX_PATH, "--strict", p], capture_output=True, text=True
+            )
+            self.assertEqual(proc_def.returncode, 0)
+            self.assertEqual(proc_strict_unver.returncode, 2)
+
+            stem = os.path.splitext(p)[0]
+            time.sleep(0.05)
+            with open(stem + ".aux", "w", encoding="utf-8") as f:
+                f.write("\\relax\n\\bibcite{Ref1}{1}\n")
+            with open(stem + ".log", "w", encoding="utf-8") as f:
+                f.write("Output written on sample.pdf (1 page).\n")
+
+            proc_strict_pass = subprocess.run(
+                [sys.executable, CHECK_TEX_PATH, "--strict", p], capture_output=True, text=True
+            )
+        self.assertEqual(proc_strict_pass.returncode, 0)
+        self.assertIn("Status: PASS", proc_strict_pass.stdout)
+
+    def test_17_triage_tiers_and_strict_layout(self):
+        import time
+
+        body = "See \\cite{Ref1}.\n"
+        with tempfile.TemporaryDirectory() as td:
+            p = self._write_tex(td, body)
+            stem = os.path.splitext(p)[0]
+            time.sleep(0.05)
+            with open(stem + ".aux", "w", encoding="utf-8") as f:
+                f.write("\\relax\n\\bibcite{Ref1}{1}\n")
+            with open(stem + ".log", "w", encoding="utf-8") as f:
+                f.write("Overfull \\hbox (2.5pt too wide) in paragraph at lines 10--12\n")
+
+            proc_strict = subprocess.run(
+                [sys.executable, CHECK_TEX_PATH, "--strict", p], capture_output=True, text=True
+            )
+            proc_layout = subprocess.run(
+                [sys.executable, CHECK_TEX_PATH, "--strict-layout", p], capture_output=True, text=True
+            )
+        self.assertEqual(proc_strict.returncode, 0)
+        self.assertIn("Status: PASS", proc_strict.stdout)
+        self.assertIn("overfull_hbox=1", proc_strict.stdout)
+        self.assertEqual(proc_layout.returncode, 1)
+
+    def test_18_eval_suites_schema_valid(self):
+        evals_dir = os.path.join(os.path.dirname(SCRIPT_DIR), "evals")
+        with open(os.path.join(evals_dir, "trigger_evals.json"), "r", encoding="utf-8") as f:
+            trig = json.load(f)
+        self.assertIn("should_trigger", trig)
+        self.assertIn("should_not_trigger", trig)
+        with open(os.path.join(evals_dir, "behavior_evals.json"), "r", encoding="utf-8") as f:
+            beh = json.load(f)
+        self.assertGreaterEqual(len(beh["cases"]), 8)
+        for case in beh["cases"]:
+            for key in ("id", "category", "mode", "authorization", "input_excerpt", "prompt", "must_preserve", "must_not_do"):
+                self.assertIn(key, case)
 
 
 if __name__ == "__main__":

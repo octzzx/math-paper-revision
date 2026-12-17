@@ -48,9 +48,11 @@ Checks (read-only):
 """
 
 import argparse
+import bisect
 import json
 import os
 import re
+import sys
 import unicodedata
 from collections import Counter, defaultdict
 
@@ -85,6 +87,10 @@ BIB_CMD_RE = re.compile(
 
 VERBATIM_BEGIN_RE = re.compile(r"\\begin\{((?:verbatim|lstlisting|minted|comment)\*?)\}")
 
+CITE_CMD_PREFIX_RE = re.compile(
+    r"\\(?P<cmd>(?:no|text|paren|auto)?cite(?:t|p|author|year|alp)?)\*?(?![A-Za-z])"
+)
+
 CITE_RE = re.compile(
     r"\\(?P<cmd>(?:no|text|paren|auto)?cite(?:t|p|author|year|alp)?)\*?(?:\s*\[[^\]]*\]){0,2}\s*\{(?P<keys>[^}]+)\}"
 )
@@ -93,6 +99,70 @@ CITE_DETAIL_RE = re.compile(
     r"\\(?P<cmd>(?:no|text|paren|auto)?cite(?:t|p|author|year|alp)?)\*?"
     r"(?P<opts>(?:\s*\[[^\]]*\]){0,2})\s*\{(?P<keys>[^}]+)\}"
 )
+
+
+def _make_row_locator(rows, default_file: str = "main.tex"):
+    """Join row clean text and return (joined_text, offset_to_location_fn)."""
+    if not rows:
+        return "", (lambda _pos: (default_file, 0, ""))
+    row_meta = [(fn, ln, clean) for fn, ln, clean, _ in rows]
+    joined = "\n".join(clean for _, _, clean in row_meta)
+    starts = [0]
+    for nm in re.finditer(r"\n", joined):
+        starts.append(nm.end())
+
+    def _loc(pos: int):
+        line_idx = max(0, bisect.bisect_right(starts, pos) - 1)
+        if line_idx >= len(row_meta):
+            line_idx = len(row_meta) - 1
+        return row_meta[line_idx]
+
+    return joined, _loc
+
+
+def _iter_cite_calls(text: str):
+    """Yield cite calls across multiline/nested optional brackets and multiline braces."""
+    last_end = 0
+    for m in CITE_CMD_PREFIX_RE.finditer(text):
+        if m.start() < last_end:
+            continue
+        cur = m.end()
+        locators = []
+        for _ in range(2):
+            opt, next_cur = _parse_optional_bracket(text, cur)
+            if opt is None:
+                break
+            cleaned_opt = re.sub(r"\s+", " ", opt).strip()
+            if cleaned_opt:
+                locators.append(cleaned_opt)
+            cur = next_cur
+        keys_raw, end_pos = _parse_braced_group(text, cur)
+        if keys_raw is None:
+            continue
+        last_end = end_pos
+        yield {
+            "start": m.start(),
+            "end": end_pos,
+            "cmd": m.group("cmd"),
+            "locators": locators,
+            "keys_raw": keys_raw,
+        }
+
+
+def _mask_cite_spans_preserving_newlines(text: str, token: str = "__REF__") -> str:
+    """Replace full cite calls (including multiline/nested args) while preserving line numbers."""
+    calls = list(_iter_cite_calls(text))
+    if not calls:
+        return text
+    parts = []
+    pos = 0
+    for c in calls:
+        parts.append(text[pos : c["start"]])
+        span = text[c["start"] : c["end"]]
+        parts.append(f" {token} " + ("\n" * span.count("\n")))
+        pos = c["end"]
+    parts.append(text[pos:])
+    return "".join(parts)
 
 
 def mask_verb_inline(line: str) -> str:
@@ -170,12 +240,15 @@ def load_tex_recursive(path: str, active_stack=None, missing_includes=None, cycl
     if cyclic_includes is None:
         cyclic_includes = []
     if state is None:
-        state = {"brace_depth": 0, "ended_doc": False}
+        state = {"brace_depth": 0, "ended_doc": False, "visited_files": []}
+    visited = state.setdefault("visited_files", [])
 
     abs_path = os.path.realpath(path)
     if not os.path.isfile(abs_path) or abs_path in active_stack or state["ended_doc"]:
         return [], missing_includes, cyclic_includes
 
+    if abs_path not in visited:
+        visited.append(abs_path)
     active_stack = active_stack | {abs_path}
     base_dir = os.path.dirname(abs_path)
     rel_name = os.path.basename(abs_path)
@@ -343,8 +416,8 @@ def extract_abstract(body_rows):
     if not m:
         return None
     ab = m.group(1).strip()
-    has_cite = re.findall(r"\\cite(?:\[[^\]]*\]){0,2}\{([^}]+)\}", ab)
-    has_ref = re.findall(r"\\(?:eq|c|C|auto|page)?ref\*?\{([^}]+)\}", ab)
+    has_cite = [c["keys_raw"] for c in _iter_cite_calls(ab)]
+    has_ref = re.findall(r"\\(?:eq|c|C|auto|page)?ref\*?\s*\{([^}]+)\}", ab)
     has_thm_word = re.findall(r"\b(?:Theorem|Proposition|Lemma|Corollary)(?:\s|~)+[A-Z0-9]+(?:\.[0-9]+)*\b", ab)
     has_display = bool(re.search(r"(\\\[|\$\$|\\begin\{(?:equation|align|gather|multline|alignat))", ab))
 
@@ -415,14 +488,14 @@ def _parse_braced_group(text: str, pos: int):
 
 
 def _parse_optional_bracket(text: str, pos: int):
-    """Parse optional [...] argument starting at or after whitespace from pos."""
+    """Parse optional [...] argument starting at or after whitespace from pos (TeX brace-aware)."""
     n = len(text)
     i = pos
     while i < n and text[i].isspace():
         i += 1
     if i >= n or text[i] != "[":
         return None, pos
-    depth = 1
+    brace_depth = 0
     i_start = i + 1
     i += 1
     while i < n:
@@ -430,12 +503,13 @@ def _parse_optional_bracket(text: str, pos: int):
         if ch == "\\":
             i += 2
             continue
-        if ch == "[":
-            depth += 1
-        elif ch == "]":
-            depth -= 1
-            if depth == 0:
-                return text[i_start:i], i + 1
+        if ch == "{":
+            brace_depth += 1
+        elif ch == "}":
+            if brace_depth > 0:
+                brace_depth -= 1
+        elif ch == "]" and brace_depth == 0:
+            return text[i_start:i], i + 1
         i += 1
     return None, pos
 
@@ -500,29 +574,34 @@ def audit_bibliography_and_citations(main_tex: str, preamble_rows, body_rows, bi
     cite_calls = []
     has_nocite_star = False
 
-    for fname, lno, clean, _ in body_rows:
-        for m in CITE_DETAIL_RE.finditer(clean):
-            cmd = m.group("cmd")
-            opts = m.group("opts") or ""
-            keys = [k.strip() for k in m.group("keys").split(",") if k.strip()]
-            non_star_keys = []
-            for k in keys:
-                if k == "*" and cmd == "nocite":
-                    has_nocite_star = True
-                else:
-                    cited_refs.append((fname, lno, k))
-                    cited_keys.add(k)
-                    non_star_keys.append(k)
-            if non_star_keys and cmd != "nocite":
-                locator = "; ".join(x.strip() for x in re.findall(r"\[([^\]]*)\]", opts) if x.strip())
-                cite_calls.append({
-                    "file": fname,
-                    "line": lno,
-                    "cmd": cmd,
-                    "locator": locator,
-                    "keys": non_star_keys,
-                    "context": clean.strip()[:100],
-                })
+    body_joined, loc_body = _make_row_locator(body_rows, os.path.basename(main_tex))
+    for c in _iter_cite_calls(body_joined):
+        fname, lno, _ = loc_body(c["start"])
+        cmd = c["cmd"]
+        keys = [k.strip() for k in c["keys_raw"].split(",") if k.strip()]
+        non_star_keys = []
+        for k in keys:
+            if k == "*" and cmd == "nocite":
+                has_nocite_star = True
+            else:
+                cited_refs.append((fname, lno, k))
+                cited_keys.add(k)
+                non_star_keys.append(k)
+        if non_star_keys and cmd != "nocite":
+            locator = "; ".join(c["locators"])
+            ctx = re.sub(
+                r"\s+",
+                " ",
+                body_joined[max(0, c["start"] - 20) : min(len(body_joined), c["end"] + 40)],
+            ).strip()[:100]
+            cite_calls.append({
+                "file": fname,
+                "line": lno,
+                "cmd": cmd,
+                "locator": locator,
+                "keys": non_star_keys,
+                "context": ctx,
+            })
 
     bib_entries = defaultdict(list)  # key -> [(source_file, line, entry_text)]
     missing_bib_files = []
@@ -626,6 +705,7 @@ def audit_bibliography_and_citations(main_tex: str, preamble_rows, body_rows, bi
         "bib_keys_unique": len(bib_entries),
         "bib_entries_total": bib_entries_total,
         "external_bib_files": [os.path.basename(p) for p in external_bib_paths],
+        "_external_bib_paths": external_bib_paths,
         "missing_bib_files": missing_bib_files,
         "cited_keys_unique": len(cited_keys),
         "cite_calls": cite_calls,
@@ -847,16 +927,37 @@ def _read_aux_recursive(aux_path: str, seen=None):
     return out
 
 
-def audit_aux_and_log(main_tex: str, aux_override: str, log_override: str, aux_verify_notices, suppressed_row_labels):
+def audit_aux_and_log(
+    main_tex: str,
+    aux_override: str,
+    log_override: str,
+    aux_verify_notices,
+    suppressed_row_labels,
+    source_paths=None,
+):
     """Inspect companion .aux and .log files if present to confirm label bindings & compiler diagnostics."""
-    stem = os.path.splitext(os.path.realpath(main_tex))[0]
-    tex_mtime = os.path.getmtime(os.path.realpath(main_tex))
+    real_main = os.path.realpath(main_tex)
+    stem = os.path.splitext(real_main)[0]
+    candidate_sources = [os.path.realpath(p) for p in (source_paths or [real_main]) if os.path.isfile(p)]
+    if not candidate_sources and os.path.isfile(real_main):
+        candidate_sources = [real_main]
+    if candidate_sources:
+        newest_src_path = max(candidate_sources, key=os.path.getmtime)
+        max_src_mtime = os.path.getmtime(newest_src_path)
+        newest_src_name = os.path.basename(newest_src_path)
+    else:
+        max_src_mtime = 0.0
+        newest_src_name = os.path.basename(real_main)
+
     aux_path = os.path.realpath(aux_override) if aux_override else stem + ".aux"
     log_path = os.path.realpath(log_override) if log_override else stem + ".log"
 
     aux_info = {"present": False, "path": aux_path}
     if os.path.isfile(aux_path):
-        aux_lines = _read_aux_recursive(aux_path)
+        aux_seen = set()
+        aux_lines = _read_aux_recursive(aux_path, seen=aux_seen)
+        aux_mtimes = [os.path.getmtime(p) for p in aux_seen if os.path.isfile(p)]
+        aux_min_mtime = min(aux_mtimes) if aux_mtimes else os.path.getmtime(aux_path)
         aux_labels = {}
         aux_bibcites = {}
         for line in aux_lines:
@@ -894,7 +995,8 @@ def audit_aux_and_log(main_tex: str, aux_override: str, log_override: str, aux_v
         aux_info = {
             "present": True,
             "path": aux_path,
-            "stale": os.path.getmtime(aux_path) < tex_mtime,
+            "stale": aux_min_mtime < max_src_mtime,
+            "newest_source": newest_src_name,
             "labels_count": len(aux_labels),
             "bibcites_count": len(aux_bibcites),
             "resolved_deferred_labels": resolved_deferred,
@@ -939,7 +1041,8 @@ def audit_aux_and_log(main_tex: str, aux_override: str, log_override: str, aux_v
         log_info = {
             "present": True,
             "path": log_path,
-            "stale": os.path.getmtime(log_path) < tex_mtime,
+            "stale": os.path.getmtime(log_path) < max_src_mtime,
+            "newest_source": newest_src_name,
             "tex_errors": tex_errors[:15],
             "ref_bib_warnings": ref_bib_warnings[:20],
             "overfull_hbox_count": len(overfull_hbox),
@@ -952,8 +1055,6 @@ def audit_aux_and_log(main_tex: str, aux_override: str, log_override: str, aux_v
 
 def audit_submission_hygiene(main_tex: str, preamble_rows, body_rows, bib_rows):
     """Run pre-submission encoding, syntax-balance, prose-hygiene, and bib-style checks."""
-    import bisect
-
     all_rows = preamble_rows + body_rows + bib_rows
     base_name = os.path.basename(main_tex)
     filename_non_ascii = any(ord(ch) > 127 for ch in base_name)
@@ -1072,20 +1173,37 @@ def audit_submission_hygiene(main_tex: str, preamble_rows, body_rows, bib_rows):
 
     # Paragraph- and env-aware masked text for grammar-splice & cadence checks
     body_marked_no_math = math_span_re.sub(_mask_preserving_newlines, body_marked)
-    body_env = re.sub(r"\\(?:begin|end)\{[^}]*\}", _mask_env_preserving_newlines, body_marked_no_math)
+    body_env = re.sub(r"\\(?:begin|end)\s*\{[^}]*\}", _mask_env_preserving_newlines, body_marked_no_math)
+    body_cites_masked = _mask_cite_spans_preserving_newlines(body_env, token="__REF__")
     body_s = re.sub(
-        r"\\(?:label|(?:eq|c|C|auto|page)?ref\*?|(?:no|text|paren|auto)?cite(?:t|p|author|year|alp)?\*?)"
-        r"(?:\s*\[[^\]]*\]){0,2}\s*\{[^}]*\}",
+        r"\\(?:label|(?:eq|c|C|auto|page)?ref\*?)\s*\{[^}]*\}",
         _mask_ref_preserving_newlines,
-        body_env,
+        body_cites_masked,
     )
     _loc_s = _make_line_locator(body_s)
+
+    comma_then_subj_re = re.compile(
+        r"^(?:we|it|this|these|that|those|there|they|he|she|one|each|every|all|any|"
+        r"some|no|both|neither|either|the|a|an|__MATH_BLOCK__|__REF__|[A-Z][A-Za-z0-9'-]*)\b"
+    )
+    makes_that_clause_re = re.compile(
+        r"^(?:the|a|an|this|these|those|every|each|all|any|some|no|it|we|they|there|one|such)\b",
+        re.I,
+    )
+    makes_that_math_verb_re = re.compile(
+        r"^__MATH_BLOCK__\s+(?:is|are|was|were|has|have|becomes?|remains?|vanishes|holds|"
+        r"converges|diverges|tends|belongs|satisfies|equals|lies|fails)\b",
+        re.I,
+    )
 
     grammar_splices = []
     for m_g in re.finditer(r",\s+then\b", body_s):
         left_g = body_s[max(0, m_g.start() - 600) : m_g.start()]
         left_g = re.split(r"(?:[.!?;]\s+|__PARA__|__ENV__)", left_g)[-1]
-        if not re.search(r"\b(?:if|when|whenever|assuming|provided|once|unless|supposing)\b", left_g, re.I):
+        if re.search(r"\b(?:if|when|whenever|assuming|provided|once|unless|supposing|first)\b", left_g, re.I):
+            continue
+        right_g = body_s[m_g.end() : m_g.end() + 80].lstrip()
+        if comma_then_subj_re.match(right_g):
             fn, ln, src = _loc_s(m_g.start())
             snip = re.sub(r"\s+", " ", body_s[max(0, m_g.start() - 25) : m_g.end() + 25]).strip()
             grammar_splices.append(("comma_then", fn, ln, snip[:80], src.strip()[:90]))
@@ -1099,9 +1217,11 @@ def audit_submission_hygiene(main_tex: str, preamble_rows, body_rows, bib_rows):
         snip = re.sub(r"\s+", " ", body_s[max(0, m_g.start() - 20) : m_g.end() + 25]).strip()
         grammar_splices.append(("comma_hence", fn, ln, snip[:80], src.strip()[:90]))
     for m_g in re.finditer(r"\bmakes?\s+that\b", body_s, re.I):
-        fn, ln, src = _loc_s(m_g.start())
-        snip = re.sub(r"\s+", " ", body_s[max(0, m_g.start() - 20) : m_g.end() + 25]).strip()
-        grammar_splices.append(("makes_that", fn, ln, snip[:80], src.strip()[:90]))
+        right_m = body_s[m_g.end() : m_g.end() + 80].lstrip()
+        if makes_that_clause_re.match(right_m) or makes_that_math_verb_re.match(right_m):
+            fn, ln, src = _loc_s(m_g.start())
+            snip = re.sub(r"\s+", " ", body_s[max(0, m_g.start() - 20) : m_g.end() + 25]).strip()
+            grammar_splices.append(("makes_that", fn, ln, snip[:80], src.strip()[:90]))
 
     # Cadence hotspots: give/gives/giving density & runs, and repeated sentence-opener runs
     sep_re = re.compile(r"__PARA__|__ENV__|\\item(?:\s*\[[^\]]*\])?|\\par\b")
@@ -1224,16 +1344,16 @@ def audit_submission_hygiene(main_tex: str, preamble_rows, body_rows, bib_rows):
         r"(?:\\(?:no|text|paren|auto)?cite(?:t|p|author|year|alp)?\*?(?:\s*\[[^\]]*\]){0,2}\s*\{[^}]+\}\s*,\s*)+"
         r"(?:(?:and|or)\s+)?$"
     )
-    for m_cs in CITE_DETAIL_RE.finditer(body_no_math):
-        cmd_cs = m_cs.group("cmd")
+    for c_cs in _iter_cite_calls(body_no_math):
+        cmd_cs = c_cs["cmd"]
         if cmd_cs not in {"cite", "citep", "parencite", "autocite"}:
             continue
-        right = body_no_math[m_cs.end() : m_cs.end() + 45]
+        right = body_no_math[c_cs["end"] : c_cs["end"] + 45]
         has_strong = bool(strong_cite_verb_re.match(right))
         has_copula = bool(copula_verb_re.match(right))
         if not (has_strong or has_copula):
             continue
-        left_raw = body_no_math[max(0, m_cs.start() - 120) : m_cs.start()]
+        left_raw = body_no_math[max(0, c_cs["start"] - 120) : c_cs["start"]]
         has_blank_line = bool(re.search(r"\n\s*\n\s*$", left_raw))
         left = left_raw.rstrip(" \t\r\n~")
         if abbrev_end_re.search(left) or author_coord_re.search(left):
@@ -1241,16 +1361,17 @@ def audit_submission_hygiene(main_tex: str, preamble_rows, body_rows, bib_rows):
         sent_init = (not left) or has_blank_line or left.endswith((".", "!", "?", ";", ":", "\\item"))
         clause_init = left.endswith(",") or (bool(clause_adv_re.search(left)) and not prep_coord_re.search(left))
         if (sent_init and (has_strong or has_copula)) or (clause_init and has_strong):
-            fn, ln, src = _loc_no_math(m_cs.start())
-            snippet = re.sub(r"\s+", " ", (left_raw[-18:] + m_cs.group(0) + right[:20])).strip()
+            fn, ln, src = _loc_no_math(c_cs["start"])
+            cite_span = body_no_math[c_cs["start"] : c_cs["end"]]
+            snippet = re.sub(r"\s+", " ", (left_raw[-18:] + cite_span + right[:20])).strip()
             bare_cite_subjects.append((fn, ln, snippet[:80], src.strip()[:90]))
 
     # Also strip structural commands/args so keys/labels never trigger repeated words
+    body_prose_cites = _mask_cite_spans_preserving_newlines(body_no_math, token="__CMD__")
     body_prose = re.sub(
-        r"\\(?:begin|end|label|(?:eq|c|C|auto|page)?ref\*?|(?:no|text|paren|auto)?cite(?:t|p|author|year|alp)?\*?)"
-        r"(?:\s*\[[^\]]*\]){0,2}\s*\{[^}]*\}",
+        r"\\(?:begin|end|label|(?:eq|c|C|auto|page)?ref\*?)\s*\{[^}]*\}",
         _mask_cmd_preserving_newlines,
-        body_no_math,
+        body_prose_cites,
     )
     _loc_prose = _make_line_locator(body_prose)
     repeated_words = []
@@ -1274,9 +1395,9 @@ def audit_submission_hygiene(main_tex: str, preamble_rows, body_rows, bib_rows):
     # Unwrap common emphasis commands so 'a \emph{analytic}' is visible
     body_art = math_span_re.sub(_mask_with_inline_head, body_joined)
     body_art = re.sub(r"\\(?:emph|textit|textbf|textrm|text|underline)\s*\{([^{}]*)\}", r"\1", body_art)
+    body_art = _mask_cite_spans_preserving_newlines(body_art, token="__CMD__")
     body_art = re.sub(
-        r"\\(?:begin|end|label|(?:eq|c|C|auto|page)?ref\*?|(?:no|text|paren|auto)?cite(?:t|p|author|year|alp)?\*?)"
-        r"(?:\s*\[[^\]]*\]){0,2}\s*\{[^}]*\}",
+        r"\\(?:begin|end|label|(?:eq|c|C|auto|page)?ref\*?)\s*\{[^}]*\}",
         _mask_cmd_preserving_newlines,
         body_art,
     )
@@ -1524,7 +1645,8 @@ def _finalize_block(block, numbered_eqs, labels, suppressed_row_labels, aux_veri
 
 
 def analyze_tex(main_tex: str, aux_override: str = "", log_override: str = "", profile: str = "general"):
-    rows, missing_includes, cyclic_includes = load_tex_recursive(main_tex)
+    load_state = {"brace_depth": 0, "ended_doc": False, "visited_files": []}
+    rows, missing_includes, cyclic_includes = load_tex_recursive(main_tex, state=load_state)
     if not rows:
         raise FileNotFoundError(f"Could not read TeX file: {main_tex}")
     preamble, body, bib = split_sections(rows)
@@ -1532,6 +1654,7 @@ def analyze_tex(main_tex: str, aux_override: str = "", log_override: str = "", p
 
     abstract_info = extract_abstract(body)
     bib_audit = audit_bibliography_and_citations(main_tex, preamble, body, bib)
+    external_bib_paths = bib_audit.pop("_external_bib_paths", [])
     macro_audit = audit_preamble_macros(preamble, body)
 
     labels = defaultdict(list)  # key -> list of (file, line, env_hint, row_is_num_or_deferred, status)
@@ -1689,13 +1812,14 @@ def analyze_tex(main_tex: str, aux_override: str = "", log_override: str = "", p
     total_right = len(re.findall(r"\\right\b", body_text))
 
     all_refs = []
-    for fname, lno, clean, _ in body:
-        for m_r in re.finditer(r"([A-Za-z~\s]{0,20})\\(eq|c|C|auto|page)?ref\*?\{([^}]+)\}", clean):
-            prefix = m_r.group(1)
-            cmd = (m_r.group(2) or "") + "ref"
-            keys = [k.strip() for k in m_r.group(3).split(",") if k.strip()]
-            for k in keys:
-                all_refs.append((fname, lno, cmd, k, prefix + "\\" + cmd + "{" + k + "}"))
+    body_joined_refs, loc_body_refs = _make_row_locator(body, os.path.basename(main_tex))
+    for m_r in re.finditer(r"([A-Za-z~\s]{0,20})(\\(?:(eq|c|C|auto|page)?ref)\*?\s*\{([^}]+)\})", body_joined_refs):
+        prefix = m_r.group(1)
+        cmd = (m_r.group(3) or "") + "ref"
+        fname, lno, _ = loc_body_refs(m_r.start(2))
+        keys = [k.strip() for k in m_r.group(4).split(",") if k.strip()]
+        for k in keys:
+            all_refs.append((fname, lno, cmd, k, prefix + "\\" + cmd + "{" + k + "}"))
 
     ref_key_counts = Counter(k for _, _, _, k, _ in all_refs)
     duplicate_labels = {k: [(fn, ln, env) for fn, ln, env, _, _ in v] for k, v in labels.items() if len(v) > 1}
@@ -1758,24 +1882,39 @@ def analyze_tex(main_tex: str, aux_override: str = "", log_override: str = "", p
     statement_optional_titles = []
     remarks_list = []
     active_stmt = None  # (env, fname, start_lno)
+    active_stmt_rows = []
     active_remark = None  # (fname, start_lno, first_text)
     coset_bracket_hits = []
     has_pmod = bool(re.search(r"\\pmod\b", body_text))
 
-    for fname, lno, clean, _ in body:
+    def _flush_stmt_cites():
+        nonlocal active_stmt, active_stmt_rows
+        if active_stmt is not None and active_stmt_rows:
+            s_joined, s_loc = _make_row_locator(active_stmt_rows, active_stmt[1])
+            for c_st in _iter_cite_calls(s_joined):
+                c_fn, c_ln, _ = s_loc(c_st["start"])
+                cites_in_statements.append((c_fn, c_ln, active_stmt[0], c_st["keys_raw"].strip()))
+        active_stmt = None
+        active_stmt_rows = []
+
+    for fname, lno, clean, raw_line in body:
         # Track formal statement environments and remarks across expanded body rows
         for m_env in re.finditer(r"\\(begin|end)\{([^}]+)\}(?:\s*\[([^\]]+)\])?", clean):
             kind_e, env_e, opt_e = m_env.group(1), m_env.group(2).strip(), m_env.group(3)
             if kind_e == "begin":
                 if stmt_env_re.match(env_e):
+                    if active_stmt is not None:
+                        _flush_stmt_cites()
                     active_stmt = (env_e, fname, lno)
+                    active_stmt_rows = []
                     if opt_e and opt_e.strip():
                         statement_optional_titles.append((fname, lno, env_e, opt_e.strip()))
                 elif env_e.lower().rstrip("*") == "remark":
                     active_remark = [fname, lno, clean[m_env.end():].strip()]
             else:
                 if active_stmt is not None and env_e == active_stmt[0]:
-                    active_stmt = None
+                    active_stmt_rows.append((fname, lno, clean[: m_env.start()], raw_line))
+                    _flush_stmt_cites()
                 elif active_remark is not None and env_e.lower().rstrip("*") == "remark":
                     st_fn, st_ln, preview = active_remark
                     n_lines = lno - st_ln + 1
@@ -1788,8 +1927,7 @@ def analyze_tex(main_tex: str, aux_override: str = "", log_override: str = "", p
                 active_remark[2] = stripped_rem[:75]
 
         if active_stmt is not None:
-            for m_cs in CITE_RE.finditer(clean):
-                cites_in_statements.append((fname, lno, active_stmt[0], m_cs.group("keys").strip()))
+            active_stmt_rows.append((fname, lno, clean, raw_line))
 
         for m_cb in re.finditer(r"\[[^\]\n]+\]\s*=\s*\[[^\]\n]+\]", clean):
             # Ignore array/tabular/matrix optional args like \begin{...}[t] or simple index expressions; look for quotient wording on same/nearby line
@@ -1803,6 +1941,9 @@ def analyze_tex(main_tex: str, aux_override: str = "", log_override: str = "", p
             adjacent_inline_math.append((fname, lno, m_adj.group(0)[:80]))
         for m_hw in handwave_re.finditer(clean):
             handwave_hits.append((fname, lno, m_hw.group(1), clean.strip()[:100]))
+
+    if active_stmt is not None:
+        _flush_stmt_cites()
 
     oversized_remarks = [r for r in remarks_list if r[3] >= 25]
     remarks_summary = {
@@ -1818,10 +1959,18 @@ def analyze_tex(main_tex: str, aux_override: str = "", log_override: str = "", p
     n_props = len(re.findall(r"\\begin\{(?:proposition[A-Z0-9]*|prop)\*?\}", body_text, re.I))
     n_cors = len(re.findall(r"\\begin\{(?:corollary[A-Z0-9]*|cor)\*?\}", body_text, re.I))
 
-    aux_log_audit = audit_aux_and_log(main_tex, aux_override, log_override, aux_verify_notices, suppressed_row_labels)
+    all_source_paths = load_state["visited_files"] + external_bib_paths
+    aux_log_audit = audit_aux_and_log(
+        main_tex,
+        aux_override,
+        log_override,
+        aux_verify_notices,
+        suppressed_row_labels,
+        source_paths=all_source_paths,
+    )
     hygiene_audit = audit_submission_hygiene(main_tex, preamble, body, bib)
 
-    return {
+    res = {
         "file": main_tex,
         "profile": profile,
         "counts": {
@@ -1875,13 +2024,151 @@ def analyze_tex(main_tex: str, aux_override: str = "", log_override: str = "", p
         "aux_and_log": aux_log_audit,
         "submission_hygiene": hygiene_audit,
     }
+    res["summary"] = build_triage_summary(res)
+    return res
+
+
+def build_triage_summary(res):
+    """Classify findings into ERROR, REVIEW, and INFO with PASS/FAIL/UNVERIFIED status."""
+    c = res["counts"]
+    ab = res["abstract"]
+    lr = res["labels_and_refs"]
+    bib = res["bibliography"]
+    mc = res["macro_consistency"]
+    rr = res["linear_reading_and_rigor"]
+    aux = res["aux_and_log"]["aux"]
+    log = res["aux_and_log"]["log"]
+    sh = res["submission_hygiene"]
+
+    errors = []
+    reviews = []
+
+    def _add(bucket, code, count, detail):
+        if count:
+            bucket.append({"code": code, "count": count, "detail": detail})
+
+    # ERROR: deterministic hard defects
+    _add(errors, "missing_includes", c["missing_includes"], "Missing \\input/\\include files")
+    _add(errors, "cyclic_includes", c["cyclic_includes"], "Cyclic \\input/\\include detected")
+    _add(errors, "missing_bib_files", len(bib["missing_bib_files"]), "Missing external .bib files")
+    _add(errors, "duplicate_labels", len(lr["duplicate_labels"]), "Duplicate \\label keys")
+    _add(errors, "undefined_refs", len(lr["undefined_refs"]), "Undefined cross-references")
+    _add(errors, "suppressed_row_labels", len(lr["suppressed_row_labels"]), "Label on \\notag/\\nonumber row")
+    _add(errors, "duplicate_bib_keys", len(bib["duplicate_bib_keys"]), "Duplicate bibliography keys")
+    _add(errors, "undefined_cites", len(bib["undefined_cites"]), "Undefined \\cite keys")
+    brace_err_count = (1 if sh["brace_final_depth"] != 0 else 0) + len(sh["brace_negative_lines"])
+    _add(errors, "unbalanced_braces", brace_err_count, "Unbalanced curly braces")
+    if aux.get("present"):
+        _add(errors, "stale_aux", 1 if aux.get("stale") else 0, f"Companion .aux is older than {aux.get('newest_source', 'source')}")
+        _add(errors, "unresolved_deferred_labels", len(aux.get("unresolved_deferred_labels", [])), "Deferred equation labels missing/empty in .aux")
+    if log.get("present"):
+        _add(errors, "stale_log", 1 if log.get("stale") else 0, f"Companion .log is older than {log.get('newest_source', 'source')}")
+        _add(errors, "tex_errors", len(log.get("tex_errors", [])), "TeX compilation errors in .log")
+        _add(errors, "ref_bib_warnings", len(log.get("ref_bib_warnings", [])), "Reference/citation warnings in .log")
+        _add(errors, "missing_characters", len(log.get("missing_characters", [])), "Missing glyph warnings in .log")
+
+    # REVIEW: heuristic/contextual items requiring human judgment
+    if log.get("present"):
+        _add(reviews, "overfull_hbox", log.get("overfull_hbox_count", 0), "Overfull \\hbox layout warnings in .log")
+    _add(reviews, "ref_mismatches", len(lr["ref_mismatches"]), "Potential \\eqref / Theorem-prefix mismatches")
+    _add(reviews, "unreferenced_eq_labels", len(lr["unreferenced_eq_labels"]), "Unreferenced equation labels")
+    if not aux.get("present"):
+        _add(reviews, "deferred_aux_notices", len(lr["aux_verify_notices"]), "Deferred \\notag-block labels need .aux verification")
+    _add(reviews, "uncited_bib_keys", len(bib["uncited_bib_keys"]), "Uncited bibliography entries")
+    _add(reviews, "preprint_only_bib_keys", len(bib["preprint_only_bib_keys"]), "Preprint-only citations (verify published status)")
+    if ab is not None:
+        ab_issues = len(ab["cites"]) + len(ab["refs"]) + len(ab["explicit_theorem_mentions"]) + (1 if ab["has_display_math"] else 0)
+        _add(reviews, "abstract_cites_or_refs", ab_issues, "Abstract contains cites, internal refs, theorem numbers, or display math")
+    macro_bp = len(mc["zero_arg_bypass"]) + len(mc["norm_macro_bypass"]) + len(mc["operator_macro_bypass"])
+    _add(reviews, "macro_bypasses", macro_bp, "Raw bypasses of preamble custom macros")
+    drift_count = sum(1 for v in res["drift"].values() if sum(1 for cnt in v.values() if cnt > 0) > 1)
+    _add(reviews, "notation_or_spelling_drift", drift_count, "Mixed notation or UK/US spelling variants")
+    _add(reviews, "cites_in_statements", len(rr["cites_in_statements"]), "\\cite inside formal theorem/lemma/prop/cor boxes")
+    _add(reviews, "statement_optional_titles", len(rr["statement_optional_titles"]), "Optional [Title] brackets on statement boxes")
+    _add(reviews, "oversized_remarks", len(rr["remarks_summary"]["oversized"]), "Remarks >= 25 lines")
+    _add(reviews, "quotient_style_drift", 1 if rr["quotient_style_drift"] else 0, "Mixed \\pmod and [coset] bracket notation")
+    _add(reviews, "by_the_theorem", len(rr["by_the_theorem_hits"]), "'by the Theorem/Lemma ...' phrasing")
+    _add(reviews, "bare_math_sentence_start", rr["bare_math_after_period_count"], "Sentence starting with bare inline math")
+    _add(reviews, "adjacent_inline_math", rr["adjacent_inline_math_count"], "Adjacent inline math spans '$...$ $...$'")
+    _add(reviews, "line_left_right_unbalanced", rr["line_left_right_unbalanced_count"], "Single-line \\left/\\right imbalance outside display blocks")
+    _add(reviews, "handwave_words", rr["handwave_words_count"], "Hand-wave phrases (obviously/clearly/mild...)")
+    _add(reviews, "repeated_words", len(sh["repeated_words"]), "Repeated consecutive words outside math")
+    _add(reviews, "article_mismatches", len(sh["article_mismatches"]), "Suspicious a/an article choices")
+    _add(reviews, "bare_cite_subjects", len(sh["bare_cite_subjects"]), "Bare \\cite used as English subject")
+    _add(reviews, "grammar_splices", len(sh["grammar_splices"]), "Potential comma-splice or grammar slips")
+    ch = sh["cadence_hotspots"]
+    _add(reviews, "cadence_runs", len(ch["give_runs_ge3"]) + len(ch["repeated_opener_runs_ge4"]), "Repetitive give-runs (>=3) or opener-runs (>=4)")
+    bib_hyg = (
+        len(sh["bib_missing_period"])
+        + len(sh["bib_single_hyphen_pages"])
+        + len(sh["bib_math_in_emph"])
+        + (1 if sh["bib_article_style"]["drift"] else 0)
+    )
+    _add(reviews, "bib_hygiene", bib_hyg, "Inline bibliography punctuation/hyphen/style notices")
+    _add(reviews, "non_ascii_filename", 1 if sh["filename_non_ascii"] else 0, "Non-ASCII characters in main .tex filename (check target journal/arXiv policy)")
+    _add(reviews, "non_ascii_source", len(sh["non_ascii_hits"]), "Non-ASCII characters in source (check target journal/arXiv vs XeLaTeX policy)")
+
+    build_verified = bool(
+        aux.get("present")
+        and log.get("present")
+        and not aux.get("stale")
+        and not log.get("stale")
+    )
+    if errors:
+        status = "FAIL"
+    elif build_verified:
+        status = "PASS"
+    else:
+        status = "UNVERIFIED"
+
+    total_cites = len(bib["cite_calls"])
+    info = {
+        "abstract_effective_words": ab["effective_words"] if ab is not None else 0,
+        "sections": c["sections"],
+        "theorems": c["theorems"],
+        "propositions": c["propositions"],
+        "lemmas": c["lemmas"],
+        "corollaries": c["corollaries"],
+        "numbered_eq_rows": c["numbered_eq_rows"],
+        "bib_entries": bib["bib_keys_unique"],
+        "located_cites_ratio": f"{bib['located_cite_calls_count']}/{total_cites}" if total_cites else "0/0",
+        "give_ratio_pct": round(ch["give_ratio_pct"], 1),
+        "frontmatter_metadata": sh["metadata"],
+    }
+
+    return {
+        "status": status,
+        "build_verified": build_verified,
+        "error_count": sum(item["count"] for item in errors),
+        "review_count": sum(item["count"] for item in reviews),
+        "errors": errors,
+        "reviews": reviews,
+        "info": info,
+    }
 
 
 def print_human_report(res):
     c = res["counts"]
+    sm = res["summary"]
     print(f"=== Heuristic LaTeX QA Report: {res['file']} [profile={res.get('profile', 'general')}] ===")
     print("(Static heuristic linter; inspects .aux/.log automatically when present.)")
-    print(f"Lines: preamble={c['preamble_lines']}, body={c['body_lines']}, bib={c['bib_lines']}, missing_includes={c['missing_includes']}, cyclic_includes={c['cyclic_includes']}")
+    print("\n[0. Triage Summary]")
+    print(f"  - Status: {sm['status']} (build_verified={sm['build_verified']}, ERROR_items={sm['error_count']}, REVIEW_items={sm['review_count']})")
+    if sm["errors"]:
+        print("  - ERROR (must fix):")
+        for e in sm["errors"]:
+            print(f"      * {e['code']}={e['count']} ({e['detail']})")
+    else:
+        print("  - ERROR: 0")
+    if sm["reviews"]:
+        rev_str = ", ".join(f"{r['code']}={r['count']}" for r in sm["reviews"][:12])
+        if len(sm["reviews"]) > 12:
+            rev_str += f", ... (+{len(sm['reviews']) - 12} more)"
+        print(f"  - REVIEW (context judgment): {rev_str}")
+    else:
+        print("  - REVIEW: 0")
+    print("  - Rule: ERROR must be 0; REVIEW items require context judgment—never distort math or natural prose to force REVIEW=0.")
+    print(f"\nLines: preamble={c['preamble_lines']}, body={c['body_lines']}, bib={c['bib_lines']}, missing_includes={c['missing_includes']}, cyclic_includes={c['cyclic_includes']}")
     for fn, ln, tgt in res["missing_includes"][:10]:
         print(f"  MISSING INCLUDE {fn}:L{ln} -> '{tgt}'")
     for fn, ln, tgt in res["cyclic_includes"][:10]:
@@ -2001,7 +2288,7 @@ def print_human_report(res):
         if not aux_i["present"]:
             print("  - .aux: not found")
         else:
-            stale_tag = " [STALE vs .tex!]" if aux_i["stale"] else ""
+            stale_tag = f" [STALE vs {aux_i.get('newest_source', '.tex')}!]" if aux_i["stale"] else ""
             print(f"  - .aux ({os.path.basename(aux_i['path'])}{stale_tag}): labels={aux_i['labels_count']}, bibcites={aux_i['bibcites_count']}")
             for item in aux_i["resolved_deferred_labels"]:
                 print(f"      RESOLVED IN AUX {item[0]}:L{item[1]} '{item[3]}' -> ({item[4]}) p.{item[5] or '?'}")
@@ -2010,7 +2297,7 @@ def print_human_report(res):
         if not log_i["present"]:
             print("  - .log: not found")
         else:
-            stale_tag = " [STALE vs .tex!]" if log_i["stale"] else ""
+            stale_tag = f" [STALE vs {log_i.get('newest_source', '.tex')}!]" if log_i["stale"] else ""
             print(f"  - .log ({os.path.basename(log_i['path'])}{stale_tag}): errors={len(log_i['tex_errors'])}, ref/bib_warnings={len(log_i['ref_bib_warnings'])}, overfull_hbox={log_i['overfull_hbox_count']}, missing_chars={len(log_i['missing_characters'])}")
             for err, lnref in log_i["tex_errors"][:5]:
                 print(f"      ERROR ({lnref or '?'}): {err}")
@@ -2110,14 +2397,34 @@ def main():
     )
     ap.add_argument("--json", action="store_true", help="Output JSON instead of text report")
     ap.add_argument("--list-cites", action="store_true", help="List all \\cite call sites with locators and exit")
+    ap.add_argument(
+        "--strict",
+        action="store_true",
+        help="Require fresh .aux/.log build verification (exit 2 if UNVERIFIED, exit 1 if ERROR > 0)",
+    )
+    ap.add_argument(
+        "--strict-layout",
+        action="store_true",
+        help="Implies --strict and also exits 1 if Overfull \\hbox > 0",
+    )
     args = ap.parse_args()
     res = analyze_tex(args.tex_file, aux_override=args.aux, log_override=args.log, profile=args.profile)
+    if args.list_cites:
+        print_cite_inventory(res)
+        sys.exit(0)
     if args.json:
         print(json.dumps(res, ensure_ascii=False, indent=2))
-    elif args.list_cites:
-        print_cite_inventory(res)
     else:
         print_human_report(res)
+
+    sm = res["summary"]
+    if sm["errors"]:
+        sys.exit(1)
+    if (args.strict or args.strict_layout) and not sm["build_verified"]:
+        sys.exit(2)
+    if args.strict_layout and res["aux_and_log"]["log"].get("overfull_hbox_count", 0) > 0:
+        sys.exit(1)
+    sys.exit(0)
 
 
 if __name__ == "__main__":

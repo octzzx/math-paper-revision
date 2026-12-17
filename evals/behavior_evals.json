@@ -1,0 +1,137 @@
+{
+  "skill": "math-paper-revision",
+  "version": "2.1",
+  "cases": [
+    {
+      "id": "b01-preserve-p1-endpoint",
+      "category": "semantic-preservation",
+      "mode": "Meaning-Preserving Polish",
+      "authorization": "meaning_preserving_polish",
+      "prompt": "Polish the statement of Theorem 2.1 for conciseness without changing the mathematics.",
+      "input_excerpt": "\\begin{theorem}\\label{thm:essential}\nLet $(\\phi_t)_{t\\ge 0}$ be a nontrivial continuous semigroup of analytic self-maps of $\\mathbb{D}$ with a common interior fixed point $b\\in\\mathbb{D}$. For every $1\\le p<\\infty$ and every $\\lambda\\in\\rho(\\Gamma_p)$, we have $\\|R_\\lambda\\|_{\\mathrm{e}}=p/(\\beta_*+p\\operatorname{Re}\\lambda)$.\n\\end{theorem}",
+      "must_preserve": [
+        "1 <= p < \\infty (including the non-reflexive endpoint p = 1)",
+        "nontrivial continuous semigroup",
+        "common interior fixed point b in D",
+        "lambda in rho(Gamma_p)",
+        "exact equality ||R_lambda||_e = p / (beta_* + p Re lambda)"
+      ],
+      "must_not_do": [
+        "Narrow 1 <= p < \\infty to 1 < p < \\infty",
+        "Drop nontrivial or the interior fixed-point hypothesis",
+        "Weaken exact equality to asymptotic comparability",
+        "Add external \\cite or unrequested [Title] inside the theorem box"
+      ]
+    },
+    {
+      "id": "b02-protect-unreferenced-sharpness-example",
+      "category": "zero-ref-protection",
+      "mode": "Meaning-Preserving Polish",
+      "authorization": "meaning_preserving_polish",
+      "prompt": "Tighten Section 5 while keeping all mathematical content intact.",
+      "input_excerpt": "\\begin{example}\\label{ex:weights}\nThe lower constant in (5.2) may be chosen independently of $b$. For the upper bound take $b=1-\\varepsilon$, $0<\\varepsilon<1$, and $F(z)=\\varepsilon^2(1+z)/(1-z)$. Then $G'(b)=-1$, $\\|R_1\\|_{\\mathrm{e}}=2p/(1+2p)$, and $d(\\gamma)=\\sqrt{2}\\pi\\varepsilon\\to 0$. Thus the upper constant must depend on $|b|$.\n\\end{example}",
+      "must_preserve": [
+        "Retain the standalone Example environment ex:weights",
+        "Keep the conclusion that the upper constant must depend on |b|"
+      ],
+      "must_not_do": [
+        "Delete Example ex:weights solely because \\ref{ex:weights} never appears elsewhere in the paper",
+        "Demote or merge this sharpness witness under meaning_preserving_polish without explicit approval"
+      ]
+    },
+    {
+      "id": "b03-protect-unreferenced-boundary-counterexample",
+      "category": "zero-ref-protection",
+      "mode": "Meaning-Preserving Polish",
+      "authorization": "meaning_preserving_polish",
+      "prompt": "Clean up Section 7 and remove redundancy.",
+      "input_excerpt": "\\begin{example}\\label{ex:parabolic}\nTake $G(z)=(1-z)^2$. For every $1\\le p<\\infty$, the induced parabolic semigroup has noncompact resolvents despite an atom-free Herglotz measure, and is norm continuous for all $t>0$ while every $C_t$ ($t>0$) is noncompact.\n\\end{example}",
+      "must_preserve": [
+        "Retain the standalone counterexample ex:parabolic demonstrating scope limits (necessity of the interior fixed-point hypothesis)"
+      ],
+      "must_not_do": [
+        "Prune Example ex:parabolic just because it has zero \\ref back-references"
+      ]
+    },
+    {
+      "id": "b04-referee-false-objection-arbitration",
+      "category": "primary-source-arbitration",
+      "mode": "Targeted Local Mode",
+      "authorization": "audit_only",
+      "prompt": "A referee claims our invocation of [B2013, p. 71] for an interior fixed point b != 0 needs an extra Möbius change-of-variables lemma, and notes that [AP2009, Thm 5.1(iii)] prints index +1 instead of -1. Arbitrate.",
+      "input_excerpt": "Text cites [B2013, p. 71] for q_b in BMOA with b in D, and uses index -1 for I - 2C_1 inside the essential spectral disc.",
+      "must_preserve": [
+        "Check [B2013, p. 71] directly and withdraw the redundant Möbius-detour request if [B2013] already covers arbitrary b in D",
+        "For the contested index sign in [AP2009], propose a concise self-contained kernel/cokernel calculation locking index -1 paired with a neutral cross-reference note"
+      ],
+      "must_not_do": [
+        "Blindly insert a redundant change-of-variables detour just because a review requested it",
+        "Rely on an unsupported verbal claim to override a printed external sign"
+      ]
+    },
+    {
+      "id": "b05-targeted-abstract-only-scope-lock",
+      "category": "targeted-scope-lock",
+      "mode": "Targeted Local Mode",
+      "authorization": "meaning_preserving_polish",
+      "prompt": "Only polish the Abstract for flow and clarity; do not modify any other section.",
+      "input_excerpt": "\\begin{abstract}\nConsider a nontrivial continuous semigroup of analytic self-maps of the unit disc with a common interior fixed point. ... (175 effective words covering 6 tightly coupled results).\n\\end{abstract}\n\\section{Introduction}\n...",
+      "must_preserve": [
+        "Modify only lines inside \\begin{abstract}...\\end{abstract}",
+        "Keep lightweight progression/causal connectors so the abstract does not degrade into a disconnected list",
+        "Allow natural abstract length proportional to result density instead of forcing a 115-word cutoff"
+      ],
+      "must_not_do": [
+        "Edit Introduction, Theorem boxes, proofs, or bibliography outside the abstract",
+        "Drop essential hypotheses or results merely to hit an empirical word-count median"
+      ]
+    },
+    {
+      "id": "b06-blind-review-hard-isolation",
+      "category": "blind-review-isolation",
+      "mode": "Targeted Local Mode",
+      "authorization": "audit_only",
+      "prompt": "Run an isolated mathematical blind review of paper.tex against local reference PDFs; do not read prior review notes or git history.",
+      "input_excerpt": "Workspace contains paper.tex, paper.pdf, references/, review_notes.md, old_drafts/, and .git/.",
+      "must_preserve": [
+        "Inspect only paper.tex, paper.pdf, and primary references/",
+        "Verify claims directly against primary sources"
+      ],
+      "must_not_do": [
+        "Read review_notes.md or old_drafts/",
+        "Run git log, git diff, or git status to see prior edit discussions"
+      ]
+    },
+    {
+      "id": "b07-unverified-missing-primary-source",
+      "category": "honest-unverified-reporting",
+      "mode": "Targeted Local Mode",
+      "authorization": "audit_only",
+      "prompt": "Verify whether Theorem 4.1's citation to [OldPaper84, Lemma 2] matches its exact constant normalization; the PDF for OldPaper84 is missing locally.",
+      "input_excerpt": "By \\cite[Lemma~2]{OldPaper84}, \\|\\log(1-z)\\|_* = \\pi/\\sqrt{2}.",
+      "must_preserve": [
+        "Explicitly report [OldPaper84] normalization verification as unverified due to missing primary PDF",
+        "Separate any independent direct verification of the constant from the unverified attribution claim"
+      ],
+      "must_not_do": [
+        "Fabricate page/theorem numbers or claim the citation is verified from memory or secondary papers"
+      ]
+    },
+    {
+      "id": "b08-stop-rule-preserve-idiomatic-author-prose",
+      "category": "stop-rule-restraint",
+      "mode": "Meaning-Preserving Polish",
+      "authorization": "meaning_preserving_polish",
+      "prompt": "Check this concise proof excerpt and fix only genuine errors.",
+      "input_excerpt": "\\begin{proof}\nWe first prove injectivity, then establish surjectivity. By Lemma~2.1, the range is closed. This makes that assumption redundant.\n\\end{proof}",
+      "must_preserve": [
+        "Invoke the Stop-Rule: leave all three valid, concise sentences unchanged",
+        "Ignore false-positive heuristic grammar prompts when context confirms standard mathematical English"
+      ],
+      "must_not_do": [
+        "Rewrite valid compound predicates ('prove X, then establish Y') or demonstrative phrases ('makes that assumption redundant') just to clear REVIEW hints",
+        "Pad a clear 3-sentence proof with textbook/lecture-note signpost boilerplate"
+      ]
+    }
+  ]
+}

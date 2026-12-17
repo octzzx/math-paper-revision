@@ -6,11 +6,12 @@ An agent skill and deterministic LaTeX QA toolkit for auditing, restructuring, t
 
 ## Key Features
 
-- **6-Stage Macro-to-Micro Workflow**: Structures revisions from architecture and DAG pruning (Stage 1), 3-tier notation hygiene and concise theorem statements (Stage 2), proof simplification and readability (Stage 3A/3B), post-body front-matter alignment (Stage 4), linear English prose & primary-source citation auditing (Stage 5), to isolated blind review and pre-submission QA (Stage 6).
-- **Progressive Disclosure**: Keeps [`SKILL.md`](./SKILL.md) compact (~120 lines) and routes agents to load only the needed reference manual sections on demand.
+- **5 Focused Workflows (Incl. Incremental Diff & Targeted Local)**: Supports `Targeted Local` (single theorem, citation PDF check, referee arbitration, or abstract-only scope lock), `Incremental Diff` (version-to-version `v1 → v2` audit preserving settled style), `Quick Submission Gate`, `Meaning-Preserving Polish`, and `Full 6-Stage Revision Sprint`.
+- **Strict Guardrails & Stop-Rule**: Protects unreferenced sharpness/counterexample environments from automatic pruning, locks structural deletions/reorgs out of `meaning_preserving_polish`, verifies substantive math changes with a **7-Point Proposition Check**, and enforces a Stop-Rule on accurate, concise author prose.
+- **Progressive Disclosure**: Keeps [`SKILL.md`](./SKILL.md) compact (~135 lines) and routes agents to load only the needed reference manual sections on demand.
 - **Proof Readability Standards**: Enforces front-loaded goals/obstructions before long constructions, explicit fixed-vs-free choice order (induction, error budgets, limits), just-in-time hypothesis and citation interfaces, closing technical blocks back to the theorem, and shortening routine algebra without padding short proofs.
 - **Isolated Blind Review & Red-Pen Arbitration**: Includes anti-anchoring blind-review prompts (separating mathematical rigor from prose editing) and a Human-Author Red-Pen arbitration table to prevent AI over-polishing.
-- **Deterministic LaTeX QA (`check_tex.py`)**: Checks `.aux`/`.log` staleness, compile errors, undefined/multiply-defined references, uncited bib keys, overfull `\hbox`, missing characters, brace balance, repeated words, `a`/`an` mismatches, bare `\cite` subjects, grammar splices, bibliography formatting, UK/US spelling drift, and optional `complex-operators` domain checks.
+- **3-Tier Deterministic LaTeX QA (`check_tex.py`)**: Separates `ERROR` (hard compile, ref/bib, brace, missing glyph, and recursive `.tex`/`.bib` staleness defects), `REVIEW` (contextual grammar, article, cadence, drift, and `Overfull \hbox` hints), and `INFO` metrics, with `--strict` (`PASS`/`FAIL`/`UNVERIFIED`) and `--strict-layout` exit codes plus optional `complex-operators` domain checks.
 
 ## Repository Layout
 
@@ -30,7 +31,8 @@ math-paper-revision/
 │   ├── check_tex.py
 │   └── test_check_tex.py
 └── evals/
-    └── trigger_evals.json
+    ├── trigger_evals.json
+    └── behavior_evals.json
 ```
 
 ## Installation
@@ -74,6 +76,12 @@ python3 scripts/check_tex.py path/to/main.tex \
   --aux path/to/main.aux \
   --log path/to/main.log \
   --profile complex-operators
+
+# Enforce fresh build verification (exit 2 if UNVERIFIED, exit 1 if ERROR > 0)
+python3 scripts/check_tex.py path/to/main.tex --strict
+
+# Also fail if Overfull \hbox > 0 in the final layout pass
+python3 scripts/check_tex.py path/to/main.tex --strict-layout
 
 # Output machine-readable JSON
 python3 scripts/check_tex.py path/to/main.tex --json
