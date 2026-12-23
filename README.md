@@ -7,12 +7,12 @@ An agent skill and deterministic LaTeX QA toolkit for auditing, restructuring, t
 ## Key Features
 
 - **5 Focused Workflows (Incl. Incremental Diff & Targeted Local)**: Supports `Targeted Local` (single theorem, citation PDF check, referee arbitration, or abstract-only scope lock), `Incremental Diff` (version-to-version `v1 → v2` audit preserving settled style), `Quick Submission Gate`, `Meaning-Preserving Polish`, and `Full 6-Stage Revision Sprint`.
-- **Strict Guardrails & Stop-Rule**: Protects unreferenced sharpness/counterexample environments from automatic pruning, locks structural deletions/reorgs out of `meaning_preserving_polish`, verifies substantive math changes with a **7-Point Proposition Check**, and enforces a Stop-Rule on accurate, concise author prose.
-- **Progressive Disclosure**: Keeps [`SKILL.md`](./SKILL.md) compact (~135 lines) and routes agents to load only the needed reference manual sections on demand.
+- **Strict Guardrails & Stop-Rule**: Protects unreferenced sharpness/counterexample environments from automatic pruning, locks structural deletions/reorgs out of `meaning_preserving_polish`, pushes back non-sycophantically on unsound mathematical shortcuts, verifies substantive math changes with a **7-Point Proposition Check**, enforces Stop-Rule restraint on accurate author prose, and checks sentence-level functional payload & inter-sentence logical relations without misclassifying strict mathematical collocations (`tends to`, `associated with`, `admits a representation`) or concise structural signposts.
+- **Progressive Disclosure**: Keeps [`SKILL.md`](./SKILL.md) compact (~150 lines) and routes agents to load only the needed reference manual sections on demand.
 - **Proof Readability Standards**: Enforces front-loaded goals/obstructions before long constructions, explicit fixed-vs-free choice order (induction, error budgets, limits), just-in-time hypothesis and citation interfaces, closing technical blocks back to the theorem, and shortening routine algebra without padding short proofs.
 - **Isolated Blind Review & Red-Pen Arbitration**: Includes anti-anchoring blind-review prompts (separating mathematical rigor from prose editing) and a Human-Author Red-Pen arbitration table to prevent AI over-polishing.
 - **3-Tier Deterministic LaTeX QA (`check_tex.py`)**: Separates `ERROR` (hard compile, `-file-line-error`, fatal/`No pages`, ref/bib, brace, missing glyph, stale `.pdf`, and recursive `.tex`/`.bib` staleness defects), `REVIEW` (contextual grammar, article, cadence, drift, and `Overfull \hbox` hints), and `INFO` metrics, with unified `--strict` (`PASS`/`FAIL`/`UNVERIFIED` requiring non-empty `.aux`/`.log`/`.pdf` and log completion) and `--strict-layout` exit codes plus optional `complex-operators` domain checks.
-- **Model-Agnostic Behavioral Eval Harness (`run_behavior_evals.py`)**: Stages blind per-case workspaces (`--prepare`) and deterministically grades semantic preservation, scope locks, blind-review isolation, incremental downstream propagation, and Stop-Rule restraint (`PASS`/`FAIL`/`NEEDS_REVIEW`/`NOT_RUN`, excluding `NOT_RUN` from pass rate).
+- **Model-Agnostic Behavioral Eval Harness (`run_behavior_evals.py`)**: Stages blind per-case workspaces (`--prepare`) across 19 behavioral cases (`b01`–`b19`) and deterministically grades semantic preservation, scope locks, blind-review isolation, incremental downstream propagation, inter-sentence logic restraint, and Stop-Rule compliance (`PASS`/`FAIL`/`NEEDS_REVIEW`/`NOT_RUN`, excluding `NOT_RUN` from pass rate).
 
 ## Repository Layout
 
@@ -98,7 +98,7 @@ Run the unit tests and behavioral eval harness:
 # 30+ LaTeX QA unit tests, optional pdflatex integration, and eval harness tests
 python3 scripts/test_check_tex.py -v
 
-# List the 14 behavioral evaluation cases or stage blind workspaces
+# List the 19 behavioral evaluation cases or stage blind workspaces
 python3 scripts/run_behavior_evals.py --list
 python3 scripts/run_behavior_evals.py --prepare /tmp/math_eval_ws
 python3 scripts/run_behavior_evals.py --grade /tmp/math_eval_ws --json

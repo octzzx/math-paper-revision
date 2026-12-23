@@ -46,18 +46,23 @@ deep from this file.
    not inspect Git status, diffs, history, prior drafts, revision notes, or earlier
    review reports; they receive only the authorized manuscript, primary references, and
    review instructions.
-2. **Stop-Rule & Non-Sycophantic Posture**: Never pander to drafts or external reviews;
-   verify claims, citations, and compressions against primary sources. When a statement,
-   proof step, or sentence is already accurate, concise, and natural, **stop and preserve
-   the author's text**—never edit just to leave a trace or appease heuristic `REVIEW` hints.
+2. **Stop-Rule & Non-Sycophantic Posture**: Never pander to drafts, external reviews, or
+   user-proposed mathematical shortcuts; verify claims, citations, and compressions
+   against primary sources. If a user-requested cut, merge, or stronger phrasing risks
+   weakening a theorem, dropping an endpoint, or breaking downstream results, state the
+   mathematical basis and downstream risk before editing (while respecting safe authorial
+   style preferences). When a statement, proof step, or passage is already accurate,
+   concise, and natural, **stop and preserve the author's text**—never edit just to leave
+   a trace, vary sentence length, or appease heuristic `REVIEW` hints.
 3. **Authorization Modes**:
    - `audit_only`: Prioritized report only; no edits to `.tex`.
    - `meaning_preserving_polish`: Execute local exposition, notation hygiene, and prose
      edits (Stages 2/3B/4/5/6). **Forbids** deleting any standalone result or numbered
      environment (`Theorem/Proposition/Lemma/Corollary/Example/Remark`), merging or
-     reordering sections, demoting theorems, or altering any hypothesis, endpoint,
-     quantifier, or constant dependency; Stage 1 structural pruning/reorganization is
-     **proposal-only** until explicitly approved.
+     reordering sections, demoting theorems, changing any hypothesis, endpoint,
+     quantifier, or constant dependency, or turning parallel/independent statements into
+     causal or corollary claims for transition fluency; Stage 1 structural
+     pruning/reorganization is **proposal-only** until explicitly approved.
    - `structural_or_math_revision`: Also executes approved Stage 1 structural changes
      and Stage 3A simplifications/scope upgrades, gated by the **7-Point Proposition
      Check** (*hypotheses, parameter/endpoint ranges, quantifiers, conclusion strength,
@@ -116,9 +121,16 @@ deep from this file.
   replace contested external signs/constants with a short self-contained proof + neutral
   note, and check primary PDFs before accepting review "missing gap" claims; catch genuine
   comma splices (`, then` with new subject, `, hence`) and `In particular,` on
-  strengthened claims; unify spelling. Tighten non-formal prose under the **4 math
-  exemptions** (`--` ranges/names, standard passive, precision qualifiers, LaTeX
-  compounds/meaning). Audit `--list-cites` via pure-text PDF extraction.
+  strengthened claims; unify spelling. In non-formal prose, check **sentence function &
+  inter-sentence logic** (each sentence must carry a real claim, explanation, scope
+  condition, attribution, method note, or needed signpost; verify
+  `Thus/In particular/Moreover/By contrast/This...` match the true mathematical relation
+  without fabricated causality, using Theme–Rheme chaining, de-nominalization, cutting
+  hollow `It is worth noting that` openers, and natural cadence only as semantic
+  heuristics) under the **4 math exemptions** (`--` ranges/names, standard passive &
+  technical collocations like `associated with` / `admits a representation`, strict
+  limits like `tends to` & precision qualifiers, LaTeX compounds/meaning). Audit
+  `--list-cites` via pure-text PDF extraction.
 - **Stage 6 — Blind Review, Red-Pen & Gate**: `6A`: Fresh isolated math & prose blind
   reviews. `6B`: Arbitrate via Human-Author Red-Pen Table (enforce **Stop-Rule**; reject
   over-polishing shorthand, canonical terms, and $h\downarrow 0$ *when* $h$ is not a

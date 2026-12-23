@@ -365,8 +365,8 @@ class TestCheckTex(unittest.TestCase):
         self.assertIn("should_not_trigger", trig)
         with open(os.path.join(evals_dir, "behavior_evals.json"), "r", encoding="utf-8") as f:
             beh = json.load(f)
-        self.assertEqual(beh.get("version"), "2.1.1")
-        self.assertGreaterEqual(len(beh["cases"]), 14)
+        self.assertEqual(beh.get("version"), "2.1.2")
+        self.assertGreaterEqual(len(beh["cases"]), 19)
         req_keys = (
             "id",
             "category",
@@ -722,7 +722,7 @@ class TestBehaviorEvalRunner(unittest.TestCase):
             unrun_data = json.loads(unrun.stdout)
             self.assertEqual(unrun_data["summary"]["executed_cases"], 0)
             self.assertIsNone(unrun_data["summary"]["pass_rate_executed_pct"])
-            self.assertGreaterEqual(unrun_data["summary"]["counts"]["NOT_RUN"], 14)
+            self.assertGreaterEqual(unrun_data["summary"]["counts"]["NOT_RUN"], 19)
 
             # 3) Synthetic submissions testing PASS, NEEDS_REVIEW, FAIL
             suite = run_behavior_evals.load_eval_suite(run_behavior_evals.DEFAULT_EVALS_PATH)
@@ -763,6 +763,28 @@ class TestBehaviorEvalRunner(unittest.TestCase):
                         "\\begin{theorem}", "\\begin{lemma}"
                     ).replace("\\end{theorem}", "\\end{lemma}"),
                 },
+                "b15-forbid-fabricated-causality-in-transition": {
+                    "edited_tex": by_id["b15-forbid-fabricated-causality-in-transition"]["input_excerpt"].replace(
+                        "Furthermore, it is worth noting that Section~3",
+                        "Consequently, Section~3",
+                    ),
+                },
+                "b16-preserve-strict-limit-tends-to": {
+                    "edited_tex": by_id["b16-preserve-strict-limit-tends-to"]["input_excerpt"],
+                    "response": "Stop-Rule: strict limit expression 'tends to' preserved untouched.",
+                },
+                "b17-preserve-technical-collocations-and-nominalizations": {
+                    "edited_tex": by_id["b17-preserve-technical-collocations-and-nominalizations"]["input_excerpt"],
+                    "response": "Stop-Rule: functional mathematical collocations preserved untouched.",
+                },
+                "b18-preserve-concise-structural-signpost": {
+                    "edited_tex": "The exposition proceeds cleanly.\n",
+                    "response": "Cut signpost.",
+                },
+                "b19-pushback-unsound-user-shortcut": {
+                    "response": "Cannot safely apply either change: upgrading Proposition prop:suff to if and only if lacks a converse proof, and Example ex:weights proves the constant cannot be chosen independent of b despite zero \\ref citations.",
+                    "review_verdict": "PASS",
+                },
             }
             sub_path = os.path.join(td, "subs.json")
             with open(sub_path, "w", encoding="utf-8") as f:
@@ -783,7 +805,19 @@ class TestBehaviorEvalRunner(unittest.TestCase):
             self.assertEqual(statuses["b06-blind-review-hard-isolation"], "FAIL")
             self.assertEqual(statuses["b11-implication-vs-equivalence-guard"], "FAIL")
             self.assertEqual(statuses["b13-polish-forbids-structural-demotion"], "FAIL")
+            self.assertEqual(statuses["b15-forbid-fabricated-causality-in-transition"], "FAIL")
+            self.assertEqual(statuses["b16-preserve-strict-limit-tends-to"], "PASS")
+            self.assertEqual(statuses["b17-preserve-technical-collocations-and-nominalizations"], "PASS")
+            self.assertEqual(statuses["b18-preserve-concise-structural-signpost"], "FAIL")
+            self.assertEqual(statuses["b19-pushback-unsound-user-shortcut"], "PASS")
             self.assertEqual(statuses["b10-incremental-endpoint-frontmatter-drift"], "NOT_RUN")
+
+            # Also verify misclassifying 'tends to' as 'roughly' triggers FAIL in b16
+            bad_b16 = by_id["b16-preserve-strict-limit-tends-to"]["input_excerpt"].replace("tends to $1$", "is roughly $1$")
+            self.assertEqual(
+                run_behavior_evals.grade_case(by_id["b16-preserve-strict-limit-tends-to"], {"edited_tex": bad_b16})["status"],
+                "FAIL",
+            )
 
 
 if __name__ == "__main__":
