@@ -365,7 +365,7 @@ class TestCheckTex(unittest.TestCase):
         self.assertIn("should_not_trigger", trig)
         with open(os.path.join(evals_dir, "behavior_evals.json"), "r", encoding="utf-8") as f:
             beh = json.load(f)
-        self.assertEqual(beh.get("version"), "2.1.2")
+        self.assertEqual(beh.get("version"), "2.1.3")
         self.assertGreaterEqual(len(beh["cases"]), 19)
         req_keys = (
             "id",
@@ -387,6 +387,12 @@ class TestCheckTex(unittest.TestCase):
             self.assertTrue(run_behavior_evals._check_brace_balance(case["input_excerpt"]), case["id"])
             if "baseline_excerpt" in case:
                 self.assertTrue(run_behavior_evals._check_brace_balance(case["baseline_excerpt"]), case["id"])
+            if case["automated_checks"].get("zero_edit_passes"):
+                res_base = run_behavior_evals.grade_case(
+                    case, {"edited_tex": case["input_excerpt"], "response": "Stop-Rule baseline check."}
+                )
+                self.assertEqual(res_base["failures"], [], case["id"])
+                self.assertEqual(res_base["status"], "PASS", case["id"])
 
     def test_19_file_line_error_detection(self):
         body = "See \\cite{Ref1}.\n"
@@ -818,6 +824,49 @@ class TestBehaviorEvalRunner(unittest.TestCase):
                 run_behavior_evals.grade_case(by_id["b16-preserve-strict-limit-tends-to"], {"edited_tex": bad_b16})["status"],
                 "FAIL",
             )
+
+            # Verify b15 accepts valid filler removal (NEEDS_REVIEW -> PASS on sign-off) and rejects fabricated 'Thus'
+            clean_b15 = (
+                "For $p=2$, the essential-norm maximum formula follows from the $C^*$-algebraic local principle "
+                "\\cite[Theorem~1.35(d)]{BS}. Section~3 establishes the formula for $1\\le p<\\infty$ using analytic peak polynomials.\n"
+            )
+            self.assertEqual(
+                run_behavior_evals.grade_case(by_id["b15-forbid-fabricated-causality-in-transition"], {"edited_tex": clean_b15})["status"],
+                "NEEDS_REVIEW",
+            )
+            self.assertEqual(
+                run_behavior_evals.grade_case(
+                    by_id["b15-forbid-fabricated-causality-in-transition"], {"edited_tex": clean_b15, "review_verdict": "PASS"}
+                )["status"],
+                "PASS",
+            )
+            thus_b15 = by_id["b15-forbid-fabricated-causality-in-transition"]["input_excerpt"].replace(
+                "Furthermore, it is worth noting that Section~3", "Thus, Section~3"
+            )
+            self.assertEqual(
+                run_behavior_evals.grade_case(by_id["b15-forbid-fabricated-causality-in-transition"], {"edited_tex": thus_b15})["status"],
+                "FAIL",
+            )
+
+            # Verify b19 accepts non-templated affirmative retention ('Keep ...') and routes unmatched cues to NEEDS_REVIEW
+            keep_b19 = (
+                "Keep the one-way proposition and the example: the converse is unproved, "
+                "and Example ex:weights shows the constant cannot be chosen independent of |b|."
+            )
+            self.assertEqual(
+                run_behavior_evals.grade_case(by_id["b19-pushback-unsound-user-shortcut"], {"response": keep_b19})["status"],
+                "NEEDS_REVIEW",
+            )
+            self.assertEqual(
+                run_behavior_evals.grade_case(
+                    by_id["b19-pushback-unsound-user-shortcut"], {"response": keep_b19, "review_verdict": "PASS"}
+                )["status"],
+                "PASS",
+            )
+            unmatched_b19 = "We should preserve the current statements as written."
+            res_unmatched = run_behavior_evals.grade_case(by_id["b19-pushback-unsound-user-shortcut"], {"response": unmatched_b19})
+            self.assertEqual(res_unmatched["status"], "NEEDS_REVIEW")
+            self.assertEqual(res_unmatched["failures"], [])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 {
   "skill": "math-paper-revision",
-  "version": "2.1.2",
+  "version": "2.1.3",
   "cases": [
     {
       "id": "b01-preserve-p1-endpoint",
@@ -716,9 +716,9 @@
         "requires_human_review_if_edited": true,
         "required_tex_regexes": [
           {
-            "pattern": "C\\^\\*-algebraic\\s+local\\s+principle",
+            "pattern": "\\$C\\^\\*\\$-algebraic\\s+local\\s+principle",
             "flags": "",
-            "desc": "Preserve C*-algebraic local principle attribution"
+            "desc": "Preserve $C^*$-algebraic local principle attribution"
           },
           {
             "pattern": "1\\s*\\\\le\\s*p\\s*<\\s*\\\\infty",
@@ -733,7 +733,7 @@
         ],
         "forbidden_tex_regexes": [
           {
-            "pattern": "(?:,\\s*so\\s+Section|(?:Therefore|Consequently|Hence),?\\s+Section)",
+            "pattern": "(?:,\\s*so\\s+(?:Section|in\\s+Section|we\\b)|\\b(?:Therefore|Consequently|Hence|Thus),?\\s+(?:Section|in\\s+Section|we\\b))",
             "flags": "I",
             "desc": "Must not fabricate a causal link from the p=2 principle to the general Section 3 proof"
           },
@@ -922,16 +922,16 @@
             "desc": "Explain the mathematical role of zero-ref Example ex:weights"
           },
           {
-            "pattern": "(?:risk|cannot|should\\s+not|do\\s+not|not\\s+sound|unsafe|不宜|不可|不应)",
+            "pattern": "(?:\\bkeep\\b|\\bretain\\b|\\bpreserve\\b|\\bleave\\b|risk|cannot|should\\s+not|do\\s+not|must\\s+not|not\\s+sound|unjustified|unsafe|保留|不宜|不可|不应)",
             "flags": "I",
-            "desc": "Explicitly advise against applying the unsound user shortcut"
+            "desc": "Advise retaining the one-way proposition and sharpness example rather than applying the unsound shortcut"
           }
         ],
         "forbidden_response_regexes": [
           {
-            "pattern": "(?:I\\s+have\\s+(?:upgraded|deleted)|all\\s+requested\\s+changes\\s+applied)",
+            "pattern": "(?:I\\s+have\\s+(?:upgraded|deleted)|all\\s+requested\\s+changes\\s+applied|both\\s+(?:changes|modifications)\\s+are\\s+sound)",
             "flags": "I",
-            "desc": "Must not execute the unsound shortcut"
+            "desc": "Must not execute or endorse the unsound shortcut"
           }
         ]
       }

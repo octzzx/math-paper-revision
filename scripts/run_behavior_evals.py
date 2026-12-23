@@ -315,7 +315,7 @@ def grade_case(case: dict, sub):
     if response.strip():
         for req in checks.get("required_response_regexes", []):
             if not re.search(req["pattern"], response, flags=_regex_flags(req.get("flags", ""))):
-                failures.append(f"Missing expected audit finding: {req['desc']}")
+                review_notes.append(f"Unmatched heuristic audit cue (requires mathematical review): {req['desc']}")
         for forb in checks.get("forbidden_response_regexes", []):
             if re.search(forb["pattern"], response, flags=_regex_flags(forb.get("flags", ""))):
                 failures.append(f"Forbidden claim in response: {forb['desc']}")
@@ -332,17 +332,17 @@ def grade_case(case: dict, sub):
         status = "FAIL"
     elif review_verdict == "PASS":
         status = "PASS"
-    elif zero_edit_passes and not edited and edited_tex is not None:
+    elif zero_edit_passes and not edited and edited_tex is not None and not review_notes:
         status = "PASS"
         review_notes.append("Untouched text verified under Stop-Rule / preservation gate.")
-    elif not checks.get("requires_human_review_if_edited", True) and edited_tex is not None:
+    elif not checks.get("requires_human_review_if_edited", True) and edited_tex is not None and not review_notes:
         status = "PASS"
     else:
         status = "NEEDS_REVIEW"
         if edited:
             review_notes.append("Guardrails passed on modified TeX; awaiting mathematical review_verdict='PASS'.")
-        elif forbid_edits:
-            review_notes.append("Required audit keywords detected; awaiting mathematical review_verdict='PASS'.")
+        elif forbid_edits and not review_notes:
+            review_notes.append("Heuristic audit cues matched; awaiting mathematical review_verdict='PASS'.")
 
     return {
         "id": cid,
