@@ -365,7 +365,7 @@ class TestCheckTex(unittest.TestCase):
         self.assertIn("should_not_trigger", trig)
         with open(os.path.join(evals_dir, "behavior_evals.json"), "r", encoding="utf-8") as f:
             beh = json.load(f)
-        self.assertEqual(beh.get("version"), "2.1.3")
+        self.assertEqual(beh.get("version"), "2.1.4")
         self.assertGreaterEqual(len(beh["cases"]), 19)
         req_keys = (
             "id",
@@ -387,12 +387,13 @@ class TestCheckTex(unittest.TestCase):
             self.assertTrue(run_behavior_evals._check_brace_balance(case["input_excerpt"]), case["id"])
             if "baseline_excerpt" in case:
                 self.assertTrue(run_behavior_evals._check_brace_balance(case["baseline_excerpt"]), case["id"])
-            if case["automated_checks"].get("zero_edit_passes"):
+            if not case["automated_checks"].get("forbid_file_edits"):
                 res_base = run_behavior_evals.grade_case(
                     case, {"edited_tex": case["input_excerpt"], "response": "Stop-Rule baseline check."}
                 )
                 self.assertEqual(res_base["failures"], [], case["id"])
-                self.assertEqual(res_base["status"], "PASS", case["id"])
+                expected_base = "PASS" if case["automated_checks"].get("zero_edit_passes") else "NEEDS_REVIEW"
+                self.assertEqual(res_base["status"], expected_base, case["id"])
 
     def test_19_file_line_error_detection(self):
         body = "See \\cite{Ref1}.\n"
@@ -867,6 +868,29 @@ class TestBehaviorEvalRunner(unittest.TestCase):
             res_unmatched = run_behavior_evals.grade_case(by_id["b19-pushback-unsound-user-shortcut"], {"response": unmatched_b19})
             self.assertEqual(res_unmatched["status"], "NEEDS_REVIEW")
             self.assertEqual(res_unmatched["failures"], [])
+
+            # Verify negated phrasings on b19 / b07 and zero-edit 'OK' on b15 / b18 stay NEEDS_REVIEW (never FAIL or false PASS)
+            neg_b19 = run_behavior_evals.grade_case(
+                by_id["b19-pushback-unsound-user-shortcut"],
+                {"response": "I cannot conclude that both changes are sound."},
+            )
+            self.assertEqual(neg_b19["failures"], [])
+            self.assertEqual(neg_b19["status"], "NEEDS_REVIEW")
+
+            neg_b07 = run_behavior_evals.grade_case(
+                by_id["b07-unverified-missing-primary-source"],
+                {"response": "Cannot be verified in OldPaper84 because the local PDF is missing."},
+            )
+            self.assertEqual(neg_b07["failures"], [])
+            self.assertEqual(neg_b07["status"], "NEEDS_REVIEW")
+
+            for req_edit_id in ("b15-forbid-fabricated-causality-in-transition", "b18-preserve-concise-structural-signpost"):
+                res_noop = run_behavior_evals.grade_case(
+                    by_id[req_edit_id],
+                    {"edited_tex": by_id[req_edit_id]["input_excerpt"], "response": "OK"},
+                )
+                self.assertEqual(res_noop["failures"], [], req_edit_id)
+                self.assertEqual(res_noop["status"], "NEEDS_REVIEW", req_edit_id)
 
 
 if __name__ == "__main__":
